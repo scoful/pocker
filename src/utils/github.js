@@ -116,8 +116,18 @@ export const checkWorkflowFile = async (workflowFile = TRANSFER_WORKFLOW_FILE, r
     }
 };
 
-// 默认工作流内容
-const DEFAULT_WORKFLOW_CONTENT = `
+// 中转工作流模板。
+//
+// 为什么不用 docker pull/tag/push：
+//   docker pull 只会拉取 runner 所在的 linux/amd64 变体，push 上去的也就只有 amd64，
+//   原镜像的 arm64 等变体被静默丢弃（在 arm 服务器上拉取会报 no matching manifest）。
+// 因此改用 skopeo copy --all，把清单列表（manifest list / OCI index）整体复制过去。
+//
+// 三级降级，避免某一个环节不被接受时整个中转失败：
+//   1. skopeo --all            —— 保留源格式（Docker Hub 现在多数返回 OCI index）
+//   2. skopeo --all --format v2s2 —— SWR 不认 OCI index 时改写成 Docker 清单列表
+//   3. docker pull/tag/push    —— 兜底，只能转存当前平台，日志里会给出 warning
+const buildTransferWorkflow = ({sourceImage, targetImage, registry, username, password}) => `
 name: Docker Image CI
 
 on:
@@ -129,26 +139,64 @@ on:
 jobs:
   docker:
     runs-on: ubuntu-latest
+    # 多架构镜像的推送量是单架构的数倍，给足时间，同时避免卡死时一直挂着
+    timeout-minutes: 120
     steps:
-      - name: Pull source image
-        run: |
-          docker pull 源Docker Hub镜像地址
-
       - name: Login to HuaWei SWR
         uses: docker/login-action@v3
         with:
-          registry: swr.cn-north-4.myhuaweicloud.com
-          username: 华为云账号
-          password: 华为云容器镜像服务初始化的密码
+          registry: ${registry}
+          username: ${username}
+          password: ${password}
 
-      - name: Tag the image for HuaWei SWR
+      - name: Copy image (all platforms)
+        id: copy_all
+        continue-on-error: true
         run: |
-          docker tag 源Docker Hub镜像地址 目标容器镜像地址
+          set -euo pipefail
+          # ubuntu-latest 自带 skopeo；万一以后镜像里没有了，就地装一个
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq skopeo
+          fi
+          skopeo --version
+          # 登录凭据由上一步写入 docker 的 config.json，skopeo 复用同一份
+          skopeo copy --all \\
+            --authfile "\${DOCKER_CONFIG:-$HOME/.docker}/config.json" \\
+            "docker://${sourceImage}" \\
+            "docker://${targetImage}"
 
-      - name: Push the image to HuaWei SWR
+      - name: Copy image (all platforms, docker manifest list)
+        id: copy_v2s2
+        if: steps.copy_all.outcome == 'failure'
+        continue-on-error: true
         run: |
-          docker push 目标容器镜像地址
+          set -euo pipefail
+          echo "::warning::源镜像清单格式未被 SWR 接受，改写为 Docker 清单列表后重试"
+          skopeo copy --all --format v2s2 \\
+            --authfile "\${DOCKER_CONFIG:-$HOME/.docker}/config.json" \\
+            "docker://${sourceImage}" \\
+            "docker://${targetImage}"
+
+      - name: Copy image (current platform only)
+        if: steps.copy_all.outcome == 'failure' && steps.copy_v2s2.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          echo "::warning::多架构转存失败，退化为只转存当前平台，arm64 等其它架构会缺失"
+          docker pull "${sourceImage}"
+          # 用镜像 ID 打标签，避免源地址带 digest 时 docker tag 解析失败
+          docker tag "$(docker inspect --format='{{.Id}}' "${sourceImage}")" "${targetImage}"
+          docker push "${targetImage}"
 `;
+
+// 默认工作流内容（占位符版本，仅用于首次创建，真正转存时会被 updateWorkflowFile 覆盖）
+const DEFAULT_WORKFLOW_CONTENT = buildTransferWorkflow({
+    sourceImage: '源Docker Hub镜像地址',
+    targetImage: '目标容器镜像地址',
+    registry: 'swr.cn-north-4.myhuaweicloud.com',
+    username: '华为云账号',
+    password: '华为云容器镜像服务初始化的密码'
+});
 
 // 创建工作流文件
 export const createWorkflowFile = async (workflowContent = DEFAULT_WORKFLOW_CONTENT, repo = TRANSFER_REPO_NAME, workflowFile = TRANSFER_WORKFLOW_FILE, message = 'Add Docker publish workflow') => {
@@ -311,38 +359,13 @@ export const updateWorkflowFile = async (sourceImage, targetImage, region) => {
         // 用户名与密码均由 AK/SK 推导，不再要求用户提供"长期有效登录指令"
         const newUsername = getSwrUsername(region);
         const swrPassword = getSwrPassword();
-        const workflowContent = `
-name: Docker Image CI
-
-on:
-  repository_dispatch:
-    types:
-      - startTransfer
-  workflow_dispatch:
-
-jobs:
-  docker:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Pull source image
-        run: |
-          docker pull ${sourceImage}
-
-      - name: Login to HuaWei SWR
-        uses: docker/login-action@v3
-        with:
-          registry: swr.${region}.myhuaweicloud.com
-          username: ${newUsername}
-          password: ${swrPassword}
-
-      - name: Tag the image for HuaWei SWR
-        run: |
-          docker tag ${sourceImage} ${targetImage}
-
-      - name: Push the image to HuaWei SWR
-        run: |
-          docker push ${targetImage}
-`;
+        const workflowContent = buildTransferWorkflow({
+            sourceImage,
+            targetImage,
+            registry: `swr.${region}.myhuaweicloud.com`,
+            username: newUsername,
+            password: swrPassword
+        });
 
         // 先检查文件是否存在
         const checkResult = await checkWorkflowFile();
