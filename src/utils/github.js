@@ -4,6 +4,21 @@ import {getSwrUsername, getSwrPassword} from "@/utils/swrCredentials";
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 // 系统默认中转仓库名
 const TRANSFER_REPO_NAME = 'myDockerHub';
+// SWR 登录凭据存在中转仓库的 Actions Secrets 里（由 ensureTransferSecrets 自动写入），
+// 不写进工作流文件：github 会把 uses 步骤的 with 块明文打印进构建日志。
+const SWR_USERNAME_SECRET = 'SWR_USERNAME';
+const SWR_PASSWORD_SECRET = 'SWR_PASSWORD';
+
+// 写仓库 Secrets 必须用仓库公钥做密封盒加密。Node 自带 crypto 没有 XSalsa20，
+// 用 libsodium 官方实现（WASM 以 base64 内联在 JS 里，不涉及单独加载 .wasm）
+let sodiumPromise = null;
+const getSodium = () => {
+    if (!sodiumPromise) {
+        const sodium = require('libsodium-wrappers');
+        sodiumPromise = sodium.ready.then(() => sodium);
+    }
+    return sodiumPromise;
+};
 
 // 获取当前github用户信息
 const getUsername = async () => {
@@ -140,7 +155,9 @@ export const checkWorkflowFile = async (workflowFile = TRANSFER_WORKFLOW_FILE, r
 // 模板内容与"某一次转存"无关：源镜像/目标镜像由触发时的 client_payload 传入。
 // 所以这个文件只在区域或凭据变化时才需要重写（见 ensureTransferWorkflow），
 // 并发转存不会互相覆盖，也不会为每次转存留一条 commit。
-const buildTransferWorkflow = ({registry, username, password}) => `
+// 说明：SWR 登录凭据不在这里写死，走中转仓库的 Actions Secrets（见 ensureTransferSecrets），
+// 否则 github 会把 with 块里的用户名/密码明文打进构建日志。
+const buildTransferWorkflow = ({registry}) => `
 name: Docker Image CI
 
 # 运行标题里带上本次转存的镜像：既让《构建日志》列表直接可读，
@@ -183,8 +200,8 @@ jobs:
         uses: docker/login-action@v3
         with:
           registry: ${registry}
-          username: ${username}
-          password: ${password}
+          username: \${{ secrets.${SWR_USERNAME_SECRET} }}
+          password: \${{ secrets.${SWR_PASSWORD_SECRET} }}
 
       - name: Copy image (all platforms)
         id: copy_all
@@ -283,15 +300,72 @@ const writeWorkflowFile = async ({content, message, repo = TRANSFER_REPO_NAME, w
     return {updated: true, data: await response.json()};
 };
 
-// 确保中转工作流存在，并且与当前区域/凭据一致。
-// 因为模板里不再包含某一次转存的镜像地址，同一区域下重复调用不会产生新的 commit。
+// 确保中转工作流存在，并且与当前区域一致。
+// 模板里既不含某一次转存的镜像地址，也不含凭据，因此只有区域变化时才需要重写。
 export const ensureTransferWorkflow = async (region) => {
     const content = buildTransferWorkflow({
-        registry: `swr.${region}.myhuaweicloud.com`,
-        username: getSwrUsername(region),
-        password: getSwrPassword()
+        registry: `swr.${region}.myhuaweicloud.com`
     });
     return writeWorkflowFile({content, message: 'chore(transfer): 更新镜像中转工作流'});
+};
+
+// 把 SWR 登录凭据写进中转仓库的 Actions Secrets，让工作流用 ${{ secrets.* }} 取，
+// 凭据就不会出现在仓库文件、git 历史和构建日志里。
+// GitHub 读不回 secret 的值，无法比对是否变化，所以每次转存前都重写一遍（幂等）。
+export const ensureTransferSecrets = async (region) => {
+    const username = getSwrUsername(region);
+    const password = getSwrPassword();
+
+    if (!username || username.endsWith('@') || !password) {
+        throw new Error('华为云认证信息未配置，无法写入仓库 Secrets，请检查 HUAWEICLOUD_AK / HUAWEICLOUD_SK');
+    }
+
+    const login = await getUsername();
+    const keyResponse = await fetch(
+        `https://api.github.com/repos/${login}/${TRANSFER_REPO_NAME}/actions/secrets/public-key`,
+        {
+            headers: {
+                'Authorization': `Bearer ${GITHUB_TOKEN}`,
+                'Accept': 'application/vnd.github.v3+json'
+            }
+        }
+    );
+
+    if (!keyResponse.ok) {
+        throw new Error(`获取中转仓库公钥失败（HTTP ${keyResponse.status}）`);
+    }
+
+    const {key, key_id: keyId} = await keyResponse.json();
+    const sodium = await getSodium();
+
+    const putSecret = async (name, value) => {
+        const sealed = sodium.crypto_box_seal(Buffer.from(value, 'utf8'), Buffer.from(key, 'base64'));
+        const response = await fetch(
+            `https://api.github.com/repos/${login}/${TRANSFER_REPO_NAME}/actions/secrets/${name}`,
+            {
+                method: 'PUT',
+                headers: {
+                    'Authorization': `Bearer ${GITHUB_TOKEN}`,
+                    'Accept': 'application/vnd.github.v3+json',
+                    'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                    encrypted_value: Buffer.from(sealed).toString('base64'),
+                    key_id: keyId
+                })
+            }
+        );
+
+        if (!response.ok) {
+            // 403 通常是 token 缺 repo 权限；422 一般是加密值不合法
+            throw new Error(`写入仓库 Secrets 失败（HTTP ${response.status}）`);
+        }
+    };
+
+    await putSecret(SWR_USERNAME_SECRET, username);
+    await putSecret(SWR_PASSWORD_SECRET, password);
+
+    return {updated: true};
 };
 
 // 自动更新工作流内容

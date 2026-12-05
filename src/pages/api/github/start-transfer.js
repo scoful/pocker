@@ -1,4 +1,4 @@
-import {ensureTransferWorkflow, triggerTransfer} from '@/utils/github';
+import {ensureTransferSecrets, ensureTransferWorkflow, triggerTransfer} from '@/utils/github';
 import {withAuth} from '@/utils/withAuth';
 import {verifySourceImage} from '@/utils/sourceImageCheck';
 import {validateImageAddress} from '@/utils/validation';
@@ -52,8 +52,9 @@ const handler = async (req, res) => {
             });
         }
 
-        // 先确保工作流内容（只与区域/凭据有关）是最新的，再带着本次的镜像地址触发，
-        // 两步放在一个请求里，避免中间被打断留下"改了工作流但没触发"的状态
+        // 先把凭据写进仓库 Secrets，再确保工作流内容（只与区域有关）最新，最后带着
+        // 本次的镜像地址触发。三步放在一个请求里，避免中间被打断留下半成品状态
+        await ensureTransferSecrets(region);
         const workflow = await ensureTransferWorkflow(region);
         const transfer = await triggerTransfer({
             source: sourceCheckResult.normalizedImage,
