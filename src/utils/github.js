@@ -129,21 +129,49 @@ export const checkWorkflowFile = async (workflowFile = TRANSFER_WORKFLOW_FILE, r
 //   1. skopeo --all --format v2s2 —— 多架构 + 转成 SWR 接受的格式（正常路径）
 //   2. skopeo --all               —— 多架构 + 保留源格式（源含 OCI 专有 layer 类型时第 1 级会失败）
 //   3. docker pull/tag/push       —— 兜底，只能转存当前平台，日志里会给出 warning
-const buildTransferWorkflow = ({sourceImage, targetImage, registry, username, password}) => `
+//
+// 模板内容与"某一次转存"无关：源镜像/目标镜像由触发时的 client_payload 传入。
+// 所以这个文件只在区域或凭据变化时才需要重写（见 ensureTransferWorkflow），
+// 并发转存不会互相覆盖，也不会为每次转存留一条 commit。
+const buildTransferWorkflow = ({registry, username, password}) => `
 name: Docker Image CI
+
+# 运行标题里带上本次转存的镜像：既让《构建日志》列表直接可读，
+# 也是把某一次转存和某个 run 精确对应起来的依据（API 的 display_title 即 run-name）。
+run-name: "转存 \${{ github.event.client_payload.source || inputs.source }} → \${{ github.event.client_payload.target || inputs.target }}"
 
 on:
   repository_dispatch:
     types:
       - startTransfer
   workflow_dispatch:
+    inputs:
+      source:
+        description: 源镜像地址
+        required: true
+      target:
+        description: "目标镜像地址，形如 swr.<区域>.myhuaweicloud.com/<组织>/<仓库>:<标签>"
+        required: true
 
 jobs:
   docker:
     runs-on: ubuntu-latest
     # 多架构镜像的推送量是单架构的数倍，给足时间，同时避免卡死时一直挂着
     timeout-minutes: 120
+    env:
+      SOURCE_IMAGE: \${{ github.event.client_payload.source || inputs.source }}
+      TARGET_IMAGE: \${{ github.event.client_payload.target || inputs.target }}
     steps:
+      - name: Check image addresses
+        run: |
+          set -euo pipefail
+          if [ -z "\${SOURCE_IMAGE}" ] || [ -z "\${TARGET_IMAGE}" ]; then
+            echo "::error::没有拿到源镜像或目标镜像地址（client_payload 为空？）"
+            exit 1
+          fi
+          echo "源镜像: \${SOURCE_IMAGE}"
+          echo "目标镜像: \${TARGET_IMAGE}"
+
       - name: Login to HuaWei SWR
         uses: docker/login-action@v3
         with:
@@ -165,8 +193,8 @@ jobs:
           # 登录凭据由上一步写入 docker 的 config.json，skopeo 复用同一份
           skopeo copy --all --format v2s2 \\
             --authfile "\${DOCKER_CONFIG:-$HOME/.docker}/config.json" \\
-            "docker://${sourceImage}" \\
-            "docker://${targetImage}"
+            "docker://\${SOURCE_IMAGE}" \\
+            "docker://\${TARGET_IMAGE}"
 
       - name: Copy image (all platforms, keep source format)
         id: copy_oci
@@ -177,8 +205,8 @@ jobs:
           echo "::warning::改写为 Docker 清单列表失败，改为保留源格式重试"
           skopeo copy --all \\
             --authfile "\${DOCKER_CONFIG:-$HOME/.docker}/config.json" \\
-            "docker://${sourceImage}" \\
-            "docker://${targetImage}"
+            "docker://\${SOURCE_IMAGE}" \\
+            "docker://\${TARGET_IMAGE}"
 
       - name: Copy image (current platform only)
         id: copy_single
@@ -186,10 +214,10 @@ jobs:
         run: |
           set -euo pipefail
           echo "::warning::多架构转存失败，退化为只转存当前平台，arm64 等其它架构会缺失"
-          docker pull "${sourceImage}"
+          docker pull "\${SOURCE_IMAGE}"
           # 用镜像 ID 打标签，避免源地址带 digest 时 docker tag 解析失败
-          docker tag "$(docker inspect --format='{{.Id}}' "${sourceImage}")" "${targetImage}"
-          docker push "${targetImage}"
+          docker tag "$(docker inspect --format='{{.Id}}' "\${SOURCE_IMAGE}")" "\${TARGET_IMAGE}"
+          docker push "\${TARGET_IMAGE}"
 
       - name: Show image platforms
         if: steps.copy_v2s2.outcome == 'success' || steps.copy_oci.outcome == 'success'
@@ -199,45 +227,63 @@ jobs:
           echo -n "已转存的架构: "
           skopeo inspect --raw \\
             --authfile "\${DOCKER_CONFIG:-$HOME/.docker}/config.json" \\
-            "docker://${targetImage}" \\
+            "docker://\${TARGET_IMAGE}" \\
             | tr ',' '\\n' | grep -o '"architecture": *"[^"]*"' | cut -d'"' -f4 | sort -u | tr '\\n' ' '
           echo
 `;
 
-// 默认工作流内容（占位符版本，仅用于首次创建，真正转存时会被 updateWorkflowFile 覆盖）
-const DEFAULT_WORKFLOW_CONTENT = buildTransferWorkflow({
-    sourceImage: '源Docker Hub镜像地址',
-    targetImage: '目标容器镜像地址',
-    registry: 'swr.cn-north-4.myhuaweicloud.com',
-    username: '华为云账号',
-    password: '华为云容器镜像服务初始化的密码'
-});
+// 写入工作流文件（幂等）：内容一致就不写，避免无意义的 commit；不一致才带 sha 整体覆盖。
+// 内容比较时统一行尾，避免因为 CRLF/LF 差异反复重写。
+const writeWorkflowFile = async ({content, message, repo = TRANSFER_REPO_NAME, workflowFile = TRANSFER_WORKFLOW_FILE, attempt = 0}) => {
+    const username = await getUsername();
+    const existing = await checkWorkflowFile(workflowFile, repo);
+    const normalize = (text) => (text || '').replace(/\r\n/g, '\n').trim();
 
-// 创建工作流文件
-export const createWorkflowFile = async (workflowContent = DEFAULT_WORKFLOW_CONTENT, repo = TRANSFER_REPO_NAME, workflowFile = TRANSFER_WORKFLOW_FILE, message = 'Add Docker publish workflow') => {
-    try {
-        const username = await getUsername();
-        const response = await fetch(`https://api.github.com/repos/${username}/${repo}/contents/${workflowFile}`, {
-            method: 'PUT',
-            headers: {
-                'Authorization': `Bearer ${GITHUB_TOKEN}`,
-                'Accept': 'application/vnd.github.v3+json',
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-                message,
-                content: Buffer.from(workflowContent).toString('base64')
-            })
-        });
-
-        if (!response.ok) {
-            throw new Error('创建工作流文件失败');
-        }
-
-        return await response.json();
-    } catch (error) {
-        throw error;
+    if (existing.exists && normalize(existing.content) === normalize(content)) {
+        return {updated: false};
     }
+
+    const body = {
+        message,
+        content: Buffer.from(content).toString('base64')
+    };
+
+    // 文件已存在时必须带上旧 sha，否则 GitHub 会拒绝
+    if (existing.exists) {
+        body.sha = existing.sha;
+    }
+
+    const response = await fetch(`https://api.github.com/repos/${username}/${repo}/contents/${workflowFile}`, {
+        method: 'PUT',
+        headers: {
+            'Authorization': `Bearer ${GITHUB_TOKEN}`,
+            'Accept': 'application/vnd.github.v3+json',
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body)
+    });
+
+    if (!response.ok) {
+        // 409 = 读到的 sha 已经过期（有并发的写入），重读一次再试一次
+        if (response.status === 409 && attempt < 1) {
+            return writeWorkflowFile({content, message, repo, workflowFile, attempt: attempt + 1});
+        }
+        // 带上状态码，404 通常意味着中转仓库还没创建
+        throw new Error(`写入工作流文件失败（HTTP ${response.status}）`);
+    }
+
+    return {updated: true, data: await response.json()};
+};
+
+// 确保中转工作流存在，并且与当前区域/凭据一致。
+// 因为模板里不再包含某一次转存的镜像地址，同一区域下重复调用不会产生新的 commit。
+export const ensureTransferWorkflow = async (region) => {
+    const content = buildTransferWorkflow({
+        registry: `swr.${region}.myhuaweicloud.com`,
+        username: getSwrUsername(region),
+        password: getSwrPassword()
+    });
+    return writeWorkflowFile({content, message: 'chore(transfer): 更新镜像中转工作流'});
 };
 
 // 自动更新工作流内容
@@ -364,92 +410,65 @@ jobs:
 `;
 
 export const configureAutoUpdate = async (repo) => {
-    await createWorkflowFile(AUTO_UPDATE_WORKFLOW_CONTENT, repo, AUTO_UPDATE_WORKFLOW_FILE, "Add auto update workflow")
+    await writeWorkflowFile({
+        content: AUTO_UPDATE_WORKFLOW_CONTENT,
+        message: 'chore: 配置自动更新工作流',
+        repo,
+        workflowFile: AUTO_UPDATE_WORKFLOW_FILE
+    });
 };
 
-// 更新工作流文件
-export const updateWorkflowFile = async (sourceImage, targetImage, region) => {
-    try {
-        const username = await getUsername();
-        // 用户名与密码均由 AK/SK 推导，不再要求用户提供"长期有效登录指令"
-        const newUsername = getSwrUsername(region);
-        const swrPassword = getSwrPassword();
-        const workflowContent = buildTransferWorkflow({
-            sourceImage,
-            targetImage,
-            registry: `swr.${region}.myhuaweicloud.com`,
-            username: newUsername,
-            password: swrPassword
-        });
+// 触发一次转存。源镜像/目标镜像走 client_payload，不再靠重写工作流文件传递，
+// 因此并发触发不会互相覆盖（返回的 dispatchedAt 用于把这次触发和某个 run 对应起来）。
+export const triggerTransfer = async ({source, target}) => {
+    const username = await getUsername();
 
-        // 先检查文件是否存在
-        const checkResult = await checkWorkflowFile();
-        const method = checkResult.exists ? 'PUT' : 'POST';
-        const body = {
-            message: sourceImage,
-            content: Buffer.from(workflowContent).toString('base64')
-        };
+    // 先取时间戳再发请求：run 的 created_at 必然不早于它，便于按时间筛出本次触发的 run
+    const dispatchedAt = new Date().toISOString();
 
-        // 如果文件存在，需要提供 sha
-        if (checkResult.exists) {
-            body.sha = checkResult.sha;
-        }
-
-        const response = await fetch(`https://api.github.com/repos/${username}/${TRANSFER_REPO_NAME}/contents/${TRANSFER_WORKFLOW_FILE}`, {
-            method,
+    const response = await fetch(
+        `https://api.github.com/repos/${username}/${TRANSFER_REPO_NAME}/dispatches`,
+        {
+            method: 'POST',
             headers: {
                 'Authorization': `Bearer ${GITHUB_TOKEN}`,
                 'Accept': 'application/vnd.github.v3+json',
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify(body)
-        });
-
-        if (!response.ok) {
-            throw new Error('更新工作流文件失败');
+            body: JSON.stringify({
+                event_type: 'startTransfer',
+                client_payload: {source, target}
+            })
         }
+    );
 
-        return await response.json();
-    } catch (error) {
-        throw error;
+    if (!response.ok) {
+        throw new Error(`触发工作流失败（HTTP ${response.status}）`);
     }
+
+    return {dispatchedAt, target};
 };
 
-// 触发工作流
-export const triggerWorkflow = async (eventType = 'startTransfer') => {
+// 检查某一次转存对应的 run。
+// GitHub 的 run 列表不返回 client_payload，但会返回 display_title（即工作流的 run-name），
+// 我们把"源 → 目标"写进 run-name，因此可以按目标镜像精确匹配，不会再把上一次的 run 当成本次结果。
+const CLOCK_SKEW_MS = 2 * 60 * 1000;
+const RECENT_RUNS_LIMIT = 20;
+
+const toRunSummary = (run) => ({
+    id: run.id,
+    status: run.status,
+    conclusion: run.conclusion,
+    displayTitle: run.display_title || null,
+    createdAt: run.created_at,
+    htmlUrl: run.html_url
+});
+
+export const checkWorkflowRun = async ({since, target} = {}) => {
     try {
         const username = await getUsername();
         const response = await fetch(
-            `https://api.github.com/repos/${username}/${TRANSFER_REPO_NAME}/dispatches`,
-            {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${GITHUB_TOKEN}`,
-                    'Accept': 'application/vnd.github.v3+json',
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    event_type: eventType
-                })
-            }
-        );
-
-        if (!response.ok) {
-            throw new Error('触发工作流失败');
-        }
-
-        return true;
-    } catch (error) {
-        throw error;
-    }
-};
-
-// 检查工作流运行状态
-export const checkWorkflowRun = async () => {
-    try {
-        const username = await getUsername();
-        const response = await fetch(
-            `https://api.github.com/repos/${username}/${TRANSFER_REPO_NAME}/actions/runs?event=repository_dispatch&page=1&per_page=1&exclude_pull_requests=false`,
+            `https://api.github.com/repos/${username}/${TRANSFER_REPO_NAME}/actions/runs?event=repository_dispatch&exclude_pull_requests=false&per_page=${RECENT_RUNS_LIMIT}`,
             {
                 headers: {
                     'Authorization': `Bearer ${GITHUB_TOKEN}`,
@@ -463,16 +482,33 @@ export const checkWorkflowRun = async () => {
         }
 
         const data = await response.json();
-        if (data.workflow_runs.length > 0) {
-            const latestRun = data.workflow_runs[0];
-            return {
-                status: latestRun.status,
-                conclusion: latestRun.conclusion,
-                id: latestRun.id
-            };
+        const runs = data.workflow_runs || [];
+
+        // 没有 since（兼容旧调用）时退回"最新一条"
+        if (!since) {
+            return runs.length ? toRunSummary(runs[0]) : null;
         }
 
-        return null;
+        const sinceMs = Date.parse(since) - CLOCK_SKEW_MS;
+        const candidates = runs
+            .filter(run => Date.parse(run.created_at) >= sinceMs)
+            .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+
+        if (!candidates.length) {
+            return null;
+        }
+
+        const matched = target
+            ? candidates.filter(run => (run.display_title || '').includes(target))
+            : [];
+
+        if (matched.length) {
+            return {...toRunSummary(matched[0]), matchedBy: 'title'};
+        }
+
+        // 标题匹配不上（例如仓库里还是旧版工作流，没有 run-name）时，
+        // 只有在候选唯一的情况下才敢认，宁可让前端继续等，也不要错认成别人的 run
+        return candidates.length === 1 ? {...toRunSummary(candidates[0]), matchedBy: 'time'} : null;
     } catch (error) {
         throw error;
     }

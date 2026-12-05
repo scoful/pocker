@@ -7,6 +7,17 @@ import withPageAuth from '@/utils/withPageAuth';
 import {APP_CONFIG} from '@/config/version';
 import {apiRequest} from '@/utils/api';
 
+// "构建内容"取 run 的标题：
+// 新工作流用 run-name 把"源 → 目标"写进 display_title；
+// 老工作流的 display_title 只是工作流名，退回用 workflow 文件的 commit message（旧版把它设成了源镜像）
+const getRunTitle = (run) => {
+    const title = run.display_title || '';
+    if (title && title !== run.name) {
+        return title;
+    }
+    return run.head_commit?.message || title || '-';
+};
+
 function WorkflowLogsPage() {
     const router = useRouter();
     const [loading, setLoading] = useState(true);
@@ -204,7 +215,7 @@ function WorkflowLogsPage() {
                                             </a>
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-300">
-                                            {run.head_commit.message}
+                                            {getRunTitle(run)}
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-300">
                                             {{

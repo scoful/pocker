@@ -1,7 +1,9 @@
-import {updateWorkflowFile} from '@/utils/github';
+import {ensureTransferWorkflow, triggerTransfer} from '@/utils/github';
 import {withAuth} from '@/utils/withAuth';
 import {verifySourceImage} from '@/utils/sourceImageCheck';
 import {validateImageAddress} from '@/utils/validation';
+
+const DEFAULT_REGION = 'cn-north-4';
 
 const handler = async (req, res) => {
     if (req.method !== 'POST') {
@@ -17,7 +19,7 @@ const handler = async (req, res) => {
         });
     }
 
-    const region = req.headers['x-region'] || 'cn-north-4';
+    const region = req.headers['x-region'] || DEFAULT_REGION;
     const targetValidation = validateImageAddress(targetImage);
 
     if (!targetValidation.isValid) {
@@ -36,6 +38,7 @@ const handler = async (req, res) => {
     }
 
     try {
+        // 后端再校验一次源镜像，避免把不存在的镜像推进转存任务
         const sourceCheckResult = await verifySourceImage({
             image: sourceImage,
             sourceRegistry
@@ -44,15 +47,25 @@ const handler = async (req, res) => {
         if (sourceCheckResult.verdict !== 'allow') {
             return res.status(400).json({
                 success: false,
-                message: sourceCheckResult.message || '源镜像校验失败，已阻止写入 workflow',
+                message: sourceCheckResult.message || '源镜像校验失败，已阻止触发转存',
                 data: sourceCheckResult
             });
         }
 
-        const result = await updateWorkflowFile(sourceCheckResult.normalizedImage, targetImage.trim(), region);
+        // 先确保工作流内容（只与区域/凭据有关）是最新的，再带着本次的镜像地址触发，
+        // 两步放在一个请求里，避免中间被打断留下"改了工作流但没触发"的状态
+        const workflow = await ensureTransferWorkflow(region);
+        const transfer = await triggerTransfer({
+            source: sourceCheckResult.normalizedImage,
+            target: targetImage.trim()
+        });
+
         res.status(200).json({
             success: true,
-            data: result
+            data: {
+                ...transfer,
+                workflowUpdated: workflow.updated
+            }
         });
     } catch (error) {
         res.status(500).json({

@@ -1,4 +1,4 @@
-import {createWorkflowFile} from '@/utils/github';
+import {ensureTransferWorkflow} from '@/utils/github';
 import {withAuth} from '@/utils/withAuth';
 
 const handler = async (req, res) => {
@@ -6,8 +6,11 @@ const handler = async (req, res) => {
         return res.status(405).json({message: '方法不允许'});
     }
 
+    // 工作流内容只与区域和凭据有关，与具体某次转存无关，因此可以幂等地重复创建
+    const region = req.headers['x-region'] || 'cn-north-4';
+
     try {
-        const result = await createWorkflowFile();
+        const result = await ensureTransferWorkflow(region);
         res.status(200).json({
             success: true,
             data: result
@@ -20,4 +23,4 @@ const handler = async (req, res) => {
     }
 };
 
-export default withAuth(handler); 
+export default withAuth(handler);

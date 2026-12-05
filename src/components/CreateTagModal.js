@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
 import {SWR_CONSTANTS} from '@/utils/constants';
@@ -22,6 +22,18 @@ const SOURCE_REGISTRY_CONFIG = {
     }
 };
 
+// 轮询节奏：开始时密一点，之后放慢。多架构镜像要推几分钟，所以间隔不能太长。
+const POLL_FAST_INTERVAL_MS = 5000;
+const POLL_SLOW_INTERVAL_MS = 15000;
+const POLL_SLOW_AFTER_MS = 2 * 60 * 1000;
+// 总等待上限。工作流侧是 timeout-minutes: 120，这里先放弃并提示用户去构建日志，
+// 避免前端无限转圈
+const POLL_MAX_WAIT_MS = 60 * 60 * 1000;
+
+const formatWaited = (seconds) => (
+    seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
+);
+
 export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
     const [sourceRegistry, setSourceRegistry] = useState('dockerHub');
     const [sourceImage, setSourceImage] = useState('');
@@ -31,20 +43,23 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
     const [targetTagValidation, setTargetTagValidation] = useState({isValid: true, error: null});
     const [creating, setCreating] = useState(false);
     const [error, setError] = useState(null);
-    const [status, setStatus] = useState('initial'); // initial, updating, triggering, checking, completed, error
-    const [checkInterval, setCheckInterval] = useState(null);
+    const [status, setStatus] = useState('initial'); // initial, examining, updating, checking, completed
+    const [waitedSeconds, setWaitedSeconds] = useState(0);
+    const pollTimerRef = useRef(null);
+    const pollStoppedRef = useRef(true);
     const [showConfirm, setShowConfirm] = useState(false); // 控制确认模态框的显示
     const [isOfficial, setIsOfficial] = useState(true); // 默认是官方镜像
     const currentRegion = localStorage.getItem(SWR_CONSTANTS.CURRENT_REGION_KEY) || 'cn-north-4';
     const currentSourceRegistryConfig = SOURCE_REGISTRY_CONFIG[sourceRegistry];
 
-    useEffect(() => {
-        return () => {
-            if (checkInterval) {
-                clearInterval(checkInterval);
-            }
-        };
-    }, [checkInterval]);
+    // 关闭弹窗（组件卸载）时停止轮询
+    useEffect(() => () => {
+        pollStoppedRef.current = true;
+        if (pollTimerRef.current) {
+            clearTimeout(pollTimerRef.current);
+            pollTimerRef.current = null;
+        }
+    }, []);
 
     const handleSourceImageChange = (e) => {
         const value = e.target.value;
@@ -187,13 +202,87 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
         setStatus('initial');
     };
 
+    // 轮询本次转存的状态。用 setTimeout 递归而不是 setInterval：
+    // 请求慢时不会堆积，单次请求异常也不会中断整个流程。
+    const startPolling = ({dispatchedAt, targetImage}) => {
+        const startedAt = Date.now();
+        pollStoppedRef.current = false;
+
+        const giveUp = (message) => {
+            pollStoppedRef.current = true;
+            setError(message);
+            setCreating(false);
+            setStatus('initial');
+        };
+
+        const tick = async () => {
+            if (pollStoppedRef.current) {
+                return;
+            }
+
+            const elapsed = Date.now() - startedAt;
+            setWaitedSeconds(Math.floor(elapsed / 1000));
+
+            if (elapsed > POLL_MAX_WAIT_MS) {
+                giveUp('等待超过 60 分钟仍未收到结果，请关闭弹窗后到《构建日志》查看');
+                return;
+            }
+
+            try {
+                // since + target 用于把"这一次转存"和某个 run 对应起来
+                const params = new URLSearchParams({since: dispatchedAt, target: targetImage});
+                const response = await apiRequest(`/api/github/check-workflow-run?${params.toString()}`);
+
+                if (!response.ok) {
+                    giveUp('检查工作流状态失败');
+                    return;
+                }
+
+                const data = await response.json();
+                if (data?.data?.status === 'completed') {
+                    pollStoppedRef.current = true;
+                    setCreating(false);
+                    if (data.data.conclusion === 'success') {
+                        setStatus('completed');
+                    } else {
+                        setError(`工作流执行失败: ${data.data.conclusion}，具体错误日志请看《构建日志》`);
+                        setStatus('initial');
+                    }
+                    return;
+                }
+            } catch (error) {
+                // 网络抖动不终止轮询，下一轮继续
+                console.error('检查工作流状态失败:', error);
+            }
+
+            if (!pollStoppedRef.current) {
+                const delay = Date.now() - startedAt < POLL_SLOW_AFTER_MS
+                    ? POLL_FAST_INTERVAL_MS
+                    : POLL_SLOW_INTERVAL_MS;
+                pollTimerRef.current = setTimeout(tick, delay);
+            }
+        };
+
+        pollTimerRef.current = setTimeout(tick, POLL_FAST_INTERVAL_MS);
+    };
+
     const handleCreateTag = async (checkedSourceImage = verifiedSourceImage || sourceImage.trim()) => {
+        // 防重复触发：上一次转存还在执行或已成功时不允许再提交
+        if (['updating', 'checking', 'completed'].includes(status)) {
+            return;
+        }
+
+        setCreating(true);
+        setError(null);
+        setWaitedSeconds(0);
         setStatus('updating');
 
         try {
             const targetImage = `swr.${currentRegion}.myhuaweicloud.com/${namespace}/${repoName}:${targetTag}`;
 
-            const updateResponse = await apiRequest('/api/github/update-workflow', {
+            // 一个请求里完成"确保工作流内容最新 + 带着本次镜像地址触发"，
+            // 不再分成两次调用（原来先写工作流文件再触发，中间会被并发转存覆盖）
+            const response = await apiRequest('/api/github/start-transfer', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -201,65 +290,38 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
                 body: JSON.stringify({
                     sourceImage: checkedSourceImage,
                     sourceRegistry,
-                    targetImage,
-                    region: currentRegion
+                    targetImage
                 }),
             });
 
-            if (!updateResponse.ok) {
-                const updateData = await updateResponse.json().catch(() => null);
-                setError(updateData?.message || '更新工作流文件失败');
+            if (!response.ok) {
+                const data = await response.json().catch(() => null);
+                setError(data?.message || '触发转存失败');
                 setCreating(false);
                 setStatus('initial');
                 return;
             }
 
-            setStatus('triggering');
-            const triggerResponse = await apiRequest('/api/github/trigger-workflow', {
-                method: 'POST',
-            });
+            const data = await response.json();
+            const dispatchedAt = data?.data?.dispatchedAt;
 
-            if (!triggerResponse.ok) {
-                setError('触发工作流失败');
+            if (!dispatchedAt) {
+                setError('没有拿到本次转存的时间标记，无法确认执行结果，请到《构建日志》查看');
                 setCreating(false);
                 setStatus('initial');
                 return;
             }
 
+            // 轮询期间保持创建中状态，避免重复提交；用户随时可以用"取消"关闭弹窗
             setStatus('checking');
-            const interval = setInterval(async () => {
-                const checkResponse = await apiRequest('/api/github/check-workflow-run');
-
-                if (!checkResponse.ok) {
-                    clearInterval(interval);
-                    setError('检查工作流状态失败');
-                    setCreating(false);
-                    setStatus('initial');
-                    return;
-                }
-
-                const data = await checkResponse.json();
-                if (data.data) {
-                    const {status, conclusion} = data.data;
-                    if (status === 'completed') {
-                        clearInterval(interval);
-                        if (conclusion === 'success') {
-                            setStatus('completed');
-                        } else {
-                            setError(`工作流执行失败: ${conclusion}，具体错误日志请看《构建日志》`);
-                            setCreating(false);
-                            setStatus('initial');
-                        }
-                    }
-                }
-            }, 5000);
-
-            setCheckInterval(interval);
+            startPolling({
+                dispatchedAt,
+                targetImage: data?.data?.target || targetImage
+            });
         } catch (error) {
             setError(error.message);
-            setStatus('error');
-        } finally {
             setCreating(false);
+            setStatus('initial');
         }
     };
 
@@ -296,15 +358,13 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
             case 'examining':
                 return '正在检查源镜像地址...';
             case 'updating':
-                return '正在更新工作流文件...';
-            case 'triggering':
-                return '正在触发工作流...';
+                return '正在提交转存任务...';
             case 'checking':
-                return '正在执行工作流...';
+                return waitedSeconds > 0
+                    ? `正在执行工作流...（已等待 ${formatWaited(waitedSeconds)}）`
+                    : '正在执行工作流...';
             case 'completed':
                 return '标签创建成功！';
-            case 'error':
-                return '创建失败';
             default:
                 return '处理中...';
         }
@@ -488,8 +548,7 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
                         )}
 
                         {status !== 'initial' && (
-                            <div
-                                className={`text-sm ${status === 'error' ? 'text-red-600 dark:text-red-400' : 'text-blue-600 dark:text-blue-400'}`}>
+                            <div className="text-sm text-blue-600 dark:text-blue-400">
                                 注：可以直接关闭，然后在《构建日志》里看日志
                             </div>
                         )}
@@ -505,7 +564,6 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
                                 type="button"
                                 onClick={onClose}
                                 className="px-4 py-2 border border-gray-300 rounded-md text-sm hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-600 dark:text-white"
-                                disabled={creating}
                             >
                                 取消
                             </button>
