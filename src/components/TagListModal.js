@@ -4,7 +4,7 @@ import ConfirmModal from '@/components/ConfirmModal';
 import {SWR_CONSTANTS} from '@/utils/constants';
 import {apiRequest} from '@/utils/api';
 
-export default function TagListModal({isOpen, onClose, repoName, namespace, username: defaultUsername}) {
+export default function TagListModal({isOpen, onClose, repoName, namespace}) {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [tags, setTags] = useState(null);
@@ -20,25 +20,49 @@ export default function TagListModal({isOpen, onClose, repoName, namespace, user
         repoName: null
     });
     const [searchKey, setSearchKey] = useState('');
-    const [username, setUsername] = useState(defaultUsername || '');
-    const [server, setServer] = useState('');
+    const [loginCommand, setLoginCommand] = useState('');
+    const [showLoginCommand, setShowLoginCommand] = useState(false);
     const [currentRegion, setCurrentRegion] = useState('');
 
     useEffect(() => {
-        if (isOpen) {
-            const region = localStorage.getItem(SWR_CONSTANTS.CURRENT_REGION_KEY) || 'cn-north-4';
-            setCurrentRegion(region);
-            setServer(`swr.${region}.myhuaweicloud.com`);
+        if (!isOpen) return;
 
-            if (defaultUsername && defaultUsername.includes('@')) {
-                const parts = defaultUsername.split('@');
-                const newUsername = `${region}@${parts[1]}`;
-                setUsername(newUsername);
-            } else {
-                setUsername(defaultUsername || '');
-            }
+        const region = localStorage.getItem(SWR_CONSTANTS.CURRENT_REGION_KEY) || 'cn-north-4';
+        setCurrentRegion(region);
+
+        // 登录凭据由服务端根据 AK/SK 推导后下发，避免把 AK 打包进浏览器
+        let cancelled = false;
+        apiRequest('/api/swr/docker-login')
+            .then((response) => response.json())
+            .then((data) => {
+                if (!cancelled && data.success) {
+                    setLoginCommand(data.data.command);
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setLoginCommand('');
+            });
+
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen]);
+
+    // 默认不展示账号标识（@ 后的 AK）与登录密码，避免登录指令被旁人直接看到
+    const maskLoginCommand = (command) => command
+        .replace(/(@)(\S+)/, '$1****')
+        .replace(/(-p\s+)(\S+)/, '$1********');
+
+    const handleCopyLoginCommand = async () => {
+        if (!loginCommand) return;
+        try {
+            await navigator.clipboard.writeText(loginCommand);
+            setCopyStatus('__login__');
+            setTimeout(() => setCopyStatus(''), 2000);
+        } catch (error) {
+            console.error('复制登录指令失败:', error);
         }
-    }, [isOpen, defaultUsername]);
+    };
 
     // 获取总数的函数
     const fetchTotalCount = async (search = searchKey) => {
@@ -226,10 +250,69 @@ export default function TagListModal({isOpen, onClose, repoName, namespace, user
                     <div>
                         <p className="text-sm text-yellow-600 font-bold mt-4">
                             <span className="font-semibold">💡</span> 请确保在首次使用前运行以下命令：
-                            <code className="font-mono text-yellow-700 dark:text-yellow-500">
-                                docker login {server} --username={username}
-                            </code><br/>
-                            <span className="font-semibold">🔑</span> 密码就是环境变量 HUAWEICLOUD_PASSWORD 的值
+                            {loginCommand ? (
+                                <span className="inline-flex items-center align-middle">
+                                    <code className="font-mono text-yellow-700 dark:text-yellow-500 break-all">
+                                        {showLoginCommand ? loginCommand : maskLoginCommand(loginCommand)}
+                                    </code>
+                                    <button
+                                        type="button"
+                                        onClick={() => setShowLoginCommand((prev) => !prev)}
+                                        className="group relative p-1 hover:bg-gray-100 rounded dark:hover:bg-gray-500"
+                                        title={showLoginCommand ? '隐藏登录指令' : '显示登录指令'}
+                                    >
+                                        {showLoginCommand ? (
+                                            <svg
+                                                className="w-5 h-5 text-gray-400 group-hover:text-gray-500 dark:text-gray-300 dark:group-hover:text-gray-400"
+                                                fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                                                      d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21"/>
+                                            </svg>
+                                        ) : (
+                                            <svg
+                                                className="w-5 h-5 text-gray-400 group-hover:text-gray-500 dark:text-gray-300 dark:group-hover:text-gray-400"
+                                                fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                                                      d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2}
+                                                      d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z"/>
+                                            </svg>
+                                        )}
+                                        <span
+                                            className="sr-only">{showLoginCommand ? '隐藏登录指令' : '显示登录指令'}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={handleCopyLoginCommand}
+                                        className="group relative p-1 hover:bg-gray-100 rounded dark:hover:bg-gray-500"
+                                        title="复制登录指令"
+                                    >
+                                        {copyStatus === '__login__' ? (
+                                            <svg
+                                                className="w-5 h-5 text-green-500 dark:text-green-400"
+                                                fill="none"
+                                                viewBox="0 0 24 24"
+                                                stroke="currentColor">
+                                                <path strokeLinecap="round" strokeLinejoin="round"
+                                                      strokeWidth={2}
+                                                      d="M5 13l4 4L19 7"/>
+                                            </svg>
+                                        ) : (
+                                            <svg
+                                                className="w-5 h-5 text-gray-400 group-hover:text-gray-500 dark:text-gray-300 dark:group-hover:text-gray-400"
+                                                fill="none"
+                                                viewBox="0 0 24 24" stroke="currentColor">
+                                                <path strokeLinecap="round" strokeLinejoin="round"
+                                                      strokeWidth={2}
+                                                      d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"/>
+                                            </svg>
+                                        )}
+                                        <span className="sr-only">复制登录指令</span>
+                                    </button>
+                                </span>
+                            ) : (
+                                <span className="font-normal">正在获取登录指令...</span>
+                            )}
                         </p>
                         <div className="mb-4 flex justify-between items-center">
                             <div className="flex items-center space-x-4">

@@ -36,8 +36,7 @@ export default function HomePage() {
     });
     const [selectedRepo, setSelectedRepo] = useState(null);
     const [createTagRepo, setCreateTagRepo] = useState(null);
-    const {startTour, shouldShowTour} = useTour('home');
-    const [showTour, setShowTour] = useState(false);
+    const {startTour} = useTour('home');
 
     useEffect(() => {
         setIsAuth(isAuthenticated());
@@ -49,12 +48,6 @@ export default function HomePage() {
             fetchRepositories(currentPage);
         }
     }, [isAuth, currentPage, pageSize]);
-
-    useEffect(() => {
-        if (isAuth && shouldShowTour) {
-            startTour();
-        }
-    }, [isAuth, shouldShowTour]);
 
     const fetchRepositories = async (page, search = searchKey) => {
         setLoading(true);
@@ -758,7 +751,6 @@ export default function HomePage() {
                     onClose={() => handleCloseTagListModal()}
                     repoName={selectedRepo}
                     namespace={selectedNamespace}
-                    username={process.env.NEXT_PUBLIC_HUAWEICLOUD_USERNAME}
                 />
 
                 {/* 新增标签模态框 */}

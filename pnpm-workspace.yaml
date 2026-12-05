@@ -1,0 +1,10 @@
+# pnpm 需要在这里记录「是否允许依赖执行安装/构建脚本」，
+# 否则 pnpm dev / pnpm install 会以 ERR_PNPM_IGNORED_BUILDS 返回非 0 退出码。
+#
+# 这两个包当前都不需要跑构建脚本：
+#   - sharp：仅在使用 next/image 做图片优化时才需要（本项目用的是 <img>）
+#   - @vercel/speed-insights：运行时包，无必要的构建步骤
+# 若以后启用了 next/image，请把 sharp 改成 true。
+allowBuilds:
+  '@vercel/speed-insights': false
+  sharp: false

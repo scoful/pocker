@@ -23,24 +23,24 @@
 本项目支持通过 Vercel
 一键部署，部署过程中需要配置环境变量，请看下一步简化版本或[详细图文步骤在线文档](https://pocker-doc.vercel.app/)
 
-[![](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fscoful%2Fpocker&env=ACCESS_KEY,GITHUB_TOKEN,HUAWEICLOUD_AK,HUAWEICLOUD_SK,NEXT_PUBLIC_HUAWEICLOUD_USERNAME,HUAWEICLOUD_PASSWORD&envDescription=%E4%B8%8A%E9%9D%A2%E7%9A%84%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F%E8%8E%B7%E5%8F%96%E6%96%B9%E6%B3%95%E8%AF%B7%E7%9C%8B%E2%86%92&envLink=https%3A%2F%2Fpocker-doc.vercel.app%2FquickStart%2FstepTwo&project-name=pocker&repository-name=pocker)
+[![](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fscoful%2Fpocker&env=ACCESS_KEY,GITHUB_TOKEN,HUAWEICLOUD_AK,HUAWEICLOUD_SK&envDescription=%E4%B8%8A%E9%9D%A2%E7%9A%84%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F%E8%8E%B7%E5%8F%96%E6%96%B9%E6%B3%95%E8%AF%B7%E7%9C%8B%E2%86%92&envLink=https%3A%2F%2Fpocker-doc.vercel.app%2FquickStart%2FstepTwo&project-name=pocker&repository-name=pocker)
 
 ### 获取环境变量
 **建议查看[获取环境变量在线文档](https://pocker-doc.vercel.app/quickStart/stepTwo)**
 - ACCESS_KEY，系统登录凭证，请设置一个安全的密钥值，用于系统身份验证和访问控制
-- GITHUB_TOKEN，访问[GitHub令牌设置](https://github.com/settings/tokens/new)创建一个新的访问令牌，有效期建议设置为永久，**_注意：权限仅需勾选 workflow 即可_**
+- GITHUB_TOKEN，访问[GitHub令牌设置](https://github.com/settings/tokens/new)创建一个新的访问令牌（classic token），有效期建议设置为永久，**_注意：必须勾选 `repo` 和 `workflow` 两项权限_**。只勾 `workflow` 会导致创建中转仓库返回 403、页面卡在"创建中转仓库"这一步
 - HUAWEICLOUD_AK，访问[华为云控制台](https://console.huaweicloud.com/iam/)获取ak，创建一个新的“用户组”并只授予**SWR FullAccess**权限，然后在这个用户组下创建一个新的“用户”，**_注意：创建时只需授予 SWR FullAccess 权限即可_**
 - HUAWEICLOUD_SK，访问[华为云控制台](https://console.huaweicloud.com/iam/)获取sk，**_注意：与HUAWEICLOUD_AK配套使用，同样只需授予 SWR FullAccess 权限_**
-- NEXT_PUBLIC_HUAWEICLOUD_USERNAME，访问[华为云容器镜像服务](https://console.huaweicloud.com/swr)获取**长期有效登录指令**，通过上一步获取的AK和SK获取，只需要-u的值
-- HUAWEICLOUD_PASSWORD，访问[华为云容器镜像服务](https://console.huaweicloud.com/swr)获取**长期有效登录指令**，通过上一步获取的AK和SK获取，只需要-p的值
+
+> 只需要上面 4 个变量。区域会自动识别，SWR 的 docker 登录用户名与密码会由 AK/SK 自动推导，
+> 因此**不需要**再去控制台生成"长期有效登录指令"。（旧版的 `NEXT_PUBLIC_HUAWEICLOUD_USERNAME` 与
+> `HUAWEICLOUD_PASSWORD` 仍然兼容，但可以留空不配。）
 
 ### 配置自动更新
 
 1. 打开你在 Vercel 上部署后获得的项目地址，进入"GitHub 配置"菜单下的"配置自动更新"，填写您在 Vercel 上部署的项目名称（例如：pocker）。该项目名可在
    Vercel 控制台查看，它对应着您 GitHub 账号下的一个私有仓库。
-2. 打开 Vercel 项目控制面板，进入 Settings → Environment → 点击 Production，跳转后把 Branch Tracking 的 master 改成 main
-   ，最后保存
-3. 完成以上配置后，系统将自动同步最新功能和更新
+2. 完成以上配置后，系统将自动同步最新功能和更新（同步工作流会推送到仓库的默认分支，无需手动修改 Vercel 的 Branch Tracking）
 
 ### 修改 Vercel 环境变量（可选）
 **每次修改后要重新部署才能生效**
@@ -97,7 +97,7 @@
 
 ## 环境要求
 
-- Node.js 16+
+- Node.js 18.18+（Next.js 15 的要求）
 - 华为云账号密钥
 - GitHub 账号密钥
 
@@ -105,16 +105,16 @@
 
 ```bash
 # 安装依赖
-npm install
+pnpm install
 
 # 开发环境运行
-npm run dev
+pnpm dev
 
 # 构建
-npm run build
+pnpm build
 
 # 生产环境运行
-npm start
+pnpm start
 ```
 
 ## TODO

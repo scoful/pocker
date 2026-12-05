@@ -1,4 +1,5 @@
 import {APP_CONFIG} from "@/config/version";
+import {getSwrUsername, getSwrPassword} from "@/utils/swrCredentials";
 
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
 // 系统默认中转仓库名
@@ -269,9 +270,9 @@ jobs:
           mkdir -p .github/workflows && mv /tmp/auto-update.yml .github/workflows/auto-update.yml
           git add .
           git commit -m "Sync with scoful/pocker" || true
-          if ! git push origin main; then
+          if ! git push origin HEAD:\${{github.event.repository.default_branch}}; then
             echo "Push failed."
-            echo "error_logs=$(git push origin main 2>&1)" >> $GITHUB_OUTPUT
+            echo "error_logs=$(git push origin HEAD:\${{github.event.repository.default_branch}} 2>&1)" >> $GITHUB_OUTPUT
             exit 1
           fi
 
@@ -307,14 +308,9 @@ export const configureAutoUpdate = async (repo) => {
 export const updateWorkflowFile = async (sourceImage, targetImage, region) => {
     try {
         const username = await getUsername();
-        const huaweicloud_username = process.env.NEXT_PUBLIC_HUAWEICLOUD_USERNAME;
-        let newUsername = '';
-        if (huaweicloud_username && huaweicloud_username.includes('@')) {
-            const parts = huaweicloud_username.split('@');
-            newUsername = `${region}@${parts[1]}`;
-        } else {
-            newUsername = huaweicloud_username || '';
-        }
+        // 用户名与密码均由 AK/SK 推导，不再要求用户提供"长期有效登录指令"
+        const newUsername = getSwrUsername(region);
+        const swrPassword = getSwrPassword();
         const workflowContent = `
 name: Docker Image CI
 
@@ -337,7 +333,7 @@ jobs:
         with:
           registry: swr.${region}.myhuaweicloud.com
           username: ${newUsername}
-          password: ${process.env.HUAWEICLOUD_PASSWORD}
+          password: ${swrPassword}
 
       - name: Tag the image for HuaWei SWR
         run: |
