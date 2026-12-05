@@ -126,9 +126,16 @@ export const checkWorkflowFile = async (workflowFile = TRANSFER_WORKFLOW_FILE, r
 //   "Invalid image, fail to parse manifest.json" 拒绝，需要改写成 Docker schema2 清单列表。
 //
 // 三级降级，避免某一个环节不被接受时整个中转失败：
-//   1. skopeo --all --format v2s2 —— 多架构 + 转成 SWR 接受的格式（正常路径）
-//   2. skopeo --all               —— 多架构 + 保留源格式（源含 OCI 专有 layer 类型时第 1 级会失败）
+//   1. skopeo --all               —— 多架构 + 保留源格式（正常路径）
+//   2. skopeo --all --format v2s2 —— 多架构 + 改写成 Docker 清单列表（目标仓库不收 OCI 时的兜底）
 //   3. docker pull/tag/push       —— 兜底，只能转存当前平台，日志里会给出 warning
+//
+// 顺序不能反。实测（cn-north-4，转存 docker.io/library/nginx:1.30.8-alpine3.24-perl）：
+//   - SWR 接受 OCI image index，第 1 级复制完清单列表后，SWR 侧能读到
+//     386/amd64/arm/arm64/ppc64le/riscv64/s390x 共 8 个架构；
+//   - 把 --format v2s2 放前面会直接失败："Unknown media type during manifest conversion:
+//     application/vnd.in-toto+json" —— 官方镜像的清单里带 in-toto 构建证明清单，转不成 v2s2，
+//     于是每次转存都白跑一遍才落到第 1 级。
 //
 // 模板内容与"某一次转存"无关：源镜像/目标镜像由触发时的 client_payload 传入。
 // 所以这个文件只在区域或凭据变化时才需要重写（见 ensureTransferWorkflow），
@@ -180,7 +187,7 @@ jobs:
           password: ${password}
 
       - name: Copy image (all platforms)
-        id: copy_v2s2
+        id: copy_all
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -190,27 +197,27 @@ jobs:
             sudo apt-get install -y -qq skopeo
           fi
           skopeo --version
-          # 登录凭据由上一步写入 docker 的 config.json，skopeo 复用同一份
-          skopeo copy --all --format v2s2 \\
+          # 登录凭据由登录步骤写入 docker 的 config.json，skopeo 复用同一份
+          skopeo copy --all \\
             --authfile "\${DOCKER_CONFIG:-$HOME/.docker}/config.json" \\
             "docker://\${SOURCE_IMAGE}" \\
             "docker://\${TARGET_IMAGE}"
 
-      - name: Copy image (all platforms, keep source format)
-        id: copy_oci
-        if: steps.copy_v2s2.outcome == 'failure'
+      - name: Copy image (all platforms, docker manifest list)
+        id: copy_v2s2
+        if: steps.copy_all.outcome == 'failure'
         continue-on-error: true
         run: |
           set -euo pipefail
-          echo "::warning::改写为 Docker 清单列表失败，改为保留源格式重试"
-          skopeo copy --all \\
+          echo "::warning::源清单格式未被目标仓库接受，改写为 Docker 清单列表后重试"
+          skopeo copy --all --format v2s2 \\
             --authfile "\${DOCKER_CONFIG:-$HOME/.docker}/config.json" \\
             "docker://\${SOURCE_IMAGE}" \\
             "docker://\${TARGET_IMAGE}"
 
       - name: Copy image (current platform only)
         id: copy_single
-        if: steps.copy_v2s2.outcome == 'failure' && steps.copy_oci.outcome == 'failure'
+        if: steps.copy_all.outcome == 'failure' && steps.copy_v2s2.outcome == 'failure'
         run: |
           set -euo pipefail
           echo "::warning::多架构转存失败，退化为只转存当前平台，arm64 等其它架构会缺失"
@@ -220,7 +227,7 @@ jobs:
           docker push "\${TARGET_IMAGE}"
 
       - name: Show image platforms
-        if: steps.copy_v2s2.outcome == 'success' || steps.copy_oci.outcome == 'success'
+        if: steps.copy_all.outcome == 'success' || steps.copy_v2s2.outcome == 'success'
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -230,6 +237,7 @@ jobs:
             "docker://\${TARGET_IMAGE}" \\
             | tr ',' '\\n' | grep -o '"architecture": *"[^"]*"' | cut -d'"' -f4 | sort -u | tr '\\n' ' '
           echo
+          echo "（unknown 是镜像自带的构建证明清单，不是可运行的平台）"
 `;
 
 // 写入工作流文件（幂等）：内容一致就不写，避免无意义的 commit；不一致才带 sha 整体覆盖。

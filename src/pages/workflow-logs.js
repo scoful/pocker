@@ -7,16 +7,20 @@ import withPageAuth from '@/utils/withPageAuth';
 import {APP_CONFIG} from '@/config/version';
 import {apiRequest} from '@/utils/api';
 
-// "构建内容"取 run 的标题：
-// 新工作流用 run-name 把"源 → 目标"写进 display_title；
-// 老工作流的 display_title 只是工作流名，退回用 workflow 文件的 commit message（旧版把它设成了源镜像）
+// "构建内容"列取 run 的标题。实测 GitHub 返回：
+// - 新工作流设置了 run-name，此时 API 的 name 与 display_title 都是它（例如
+//   "转存 docker.io/library/nginx:x → swr.cn-north-4.myhuaweicloud.com/pocker/nginx:x"）
+// - 旧工作流没有 run-name：name 是工作流名（Docker Image CI），display_title 是事件类型
+//   （startTransfer），镜像名写在 workflow 文件的 commit message 里
 const getRunTitle = (run) => {
-    const title = run.display_title || '';
-    if (title && title !== run.name) {
-        return title;
+    if (run.display_title && run.name === run.display_title) {
+        return run.display_title;
     }
-    return run.head_commit?.message || title || '-';
+    return run.head_commit?.message || run.display_title || '-';
 };
+
+// 展示时去掉区域域名前缀：页面本身已经绑定当前区域，留着只是占宽度（欧洲站是 .eu 结尾）
+const shortenRunTitle = (title) => title.replace(/swr\.[a-z0-9-]+\.myhuaweicloud\.(com|eu)\//g, '');
 
 function WorkflowLogsPage() {
     const router = useRouter();
@@ -181,7 +185,7 @@ function WorkflowLogsPage() {
                                 <tr>
                                     <th id="workflow-link"
                                         className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">
-                                        工作流
+                                        运行
                                     </th>
                                     <th id="workflow-content"
                                         className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">
@@ -210,12 +214,15 @@ function WorkflowLogsPage() {
                                                 target="_blank"
                                                 rel="noopener noreferrer"
                                                 className="hover:underline"
+                                                title={run.name}
                                             >
-                                                {run.name} - {run.run_number}
+                                                #{run.run_number}
                                             </a>
                                         </td>
-                                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-300">
-                                            {getRunTitle(run)}
+                                        <td className="px-6 py-4 text-sm text-gray-900 dark:text-gray-300">
+                                            <span className="block max-w-[38rem] truncate" title={getRunTitle(run)}>
+                                                {shortenRunTitle(getRunTitle(run))}
+                                            </span>
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-300">
                                             {{
@@ -259,7 +266,7 @@ function WorkflowLogsPage() {
                                 <tr>
                                     <th id="workflow-link"
                                         className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">
-                                        工作流
+                                        运行
                                     </th>
                                     <th id="workflow-content"
                                         className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider dark:text-gray-400">
