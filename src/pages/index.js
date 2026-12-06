@@ -10,10 +10,16 @@ import {APP_CONFIG} from '@/config/version';
 import {apiRequest} from '@/utils/api';
 import {validateRepositoryName, getValidationHint} from '@/utils/validation';
 
+// 记住"不再提示访问密钥强度"，避免每次登录都唠叨
+const KEY_WARNING_DISMISSED = 'accessKeyWarningDismissed';
+
 export default function HomePage() {
     const [key, setKey] = useState('');
     const [isAuth, setIsAuth] = useState(false);
     const [error, setError] = useState('');
+    // 密钥强度只提醒、不阻断；关掉之后不再提示
+    const [keyWarning, setKeyWarning] = useState('');
+    const [warningDismissed, setWarningDismissed] = useState(false);
     const [loading, setLoading] = useState(true);
     const [repositories, setRepositories] = useState(null);
     const [currentPage, setCurrentPage] = useState(1);
@@ -72,6 +78,7 @@ export default function HomePage() {
     const handleSubmit = async (e) => {
         e.preventDefault();
         setError('');
+        setKeyWarning('');
         setVerifying(true)
         try {
             const response = await fetch('/api/verify-key', {
@@ -84,9 +91,19 @@ export default function HomePage() {
 
             const data = await response.json();
 
+            if (response.status === 429) {
+                setError(data.message || '尝试过于频繁，请稍后再试');
+                return;
+            }
+
             if (data.success) {
                 setAccessKey(key);
                 setIsAuth(true);
+
+                if (data.keyWarning) {
+                    setKeyWarning(data.keyWarning);
+                    setWarningDismissed(localStorage.getItem(KEY_WARNING_DISMISSED) === 'true');
+                }
 
                 // 检查是否首次访问首页
                 const hasSeenTour = localStorage.getItem(`tour_home`);
@@ -336,11 +353,34 @@ export default function HomePage() {
         );
     }
 
+    const dismissKeyWarning = () => {
+        setWarningDismissed(true);
+        localStorage.setItem(KEY_WARNING_DISMISSED, 'true');
+    };
+
     if (isAuth) {
         return (
             <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
                 <Navigation/>
                 <div className="container mx-auto p-4 mt-0">
+                    {keyWarning && !warningDismissed && (
+                        <div
+                            className="mb-4 flex items-start justify-between gap-4 rounded-md border border-yellow-300 bg-yellow-50 px-4 py-3 text-sm text-yellow-800 dark:border-yellow-700 dark:bg-yellow-900/30 dark:text-yellow-200">
+                            <div>
+                                <span className="font-medium">访问密钥强度提醒：</span>
+                                {keyWarning}。可以用
+                                <code className="mx-1 rounded bg-yellow-100 px-1 dark:bg-yellow-900/50">openssl rand -hex 32</code>
+                                生成一个随机串替换。
+                            </div>
+                            <button
+                                type="button"
+                                onClick={dismissKeyWarning}
+                                className="shrink-0 hover:underline"
+                            >
+                                不再提示
+                            </button>
+                        </div>
+                    )}
                     <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md p-6">
                         <div className="flex justify-between items-center mb-6">
                             <div className="flex items-center space-x-4">

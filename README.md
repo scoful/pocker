@@ -27,7 +27,7 @@
 
 ### 获取环境变量
 **建议查看[获取环境变量在线文档](https://pocker-doc.vercel.app/quickStart/stepTwo)**
-- ACCESS_KEY，系统登录凭证，请设置一个安全的密钥值，用于系统身份验证和访问控制
+- ACCESS_KEY，系统登录凭证，请设置一个安全的密钥值，用于系统身份验证和访问控制。**建议用 32 位以上的随机串**（`openssl rand -hex 32`）——密钥偏弱时登录成功后会提示一次，但不阻止使用
 - GITHUB_TOKEN，访问[GitHub令牌设置](https://github.com/settings/tokens/new)创建一个新的访问令牌（classic token），有效期建议设置为永久，**_注意：必须勾选 `repo` 和 `workflow` 两项权限_**。只勾 `workflow` 会导致创建中转仓库返回 403、页面卡在"创建中转仓库"这一步
 - HUAWEICLOUD_AK，访问[华为云控制台](https://console.huaweicloud.com/iam/)获取ak，创建一个新的“用户组”并只授予**SWR FullAccess**权限，然后在这个用户组下创建一个新的“用户”，**_注意：创建时只需授予 SWR FullAccess 权限即可_**
 - HUAWEICLOUD_SK，访问[华为云控制台](https://console.huaweicloud.com/iam/)获取sk，**_注意：与HUAWEICLOUD_AK配套使用，同样只需授予 SWR FullAccess 权限_**
