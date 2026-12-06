@@ -96,23 +96,37 @@ export const listRegionNames = async () => {
 };
 
 // 探测各区域下已有的组织（命名空间）。无权限或该区域不承载 SWR 时跳过该区域。
+//
+// 这一步本来就是并发的，但并发方式很关键：按批 Promise.all 等齐时，
+// 一个慢区域会让整批空转。改成"滑动窗口"——谁先回谁先补下一个，
+// 峰值并发不变，但不会出现等最慢那一个的空档。
 const probeRegionNamespaces = async (regionPlan, concurrency = 12) => {
-    const results = [];
-    for (let i = 0; i < regionPlan.length; i += concurrency) {
-        const batch = regionPlan.slice(i, i + concurrency);
-        const settled = await Promise.all(batch.map(async ({region, projectId}) => {
+    const results = new Array(regionPlan.length).fill(null);
+    let cursor = 0;
+
+    const worker = async () => {
+        while (cursor < regionPlan.length) {
+            const index = cursor++;
+            const {region, projectId} = regionPlan[index];
+
             try {
                 const client = buildSwrClient(region, projectId);
                 const res = await client.listNamespaces(new swr.ListNamespacesRequest());
                 const namespaces = ((res && res.namespaces) || []).map(n => n.name);
-                return {region, projectId, namespaces};
+                results[index] = {region, projectId, namespaces};
             } catch (error) {
-                return null;
+                results[index] = null;
             }
-        }));
-        settled.forEach(item => item && results.push(item));
-    }
-    return results;
+        }
+    };
+
+    const workers = Array.from(
+        {length: Math.min(concurrency, regionPlan.length)},
+        () => worker()
+    );
+    await Promise.all(workers);
+
+    return results.filter(Boolean);
 };
 
 // 探测开销较大（逐区域请求），进程内缓存一段时间，避免每次打开页面都重跑

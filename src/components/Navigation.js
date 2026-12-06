@@ -2,7 +2,6 @@ import {useRouter} from 'next/router';
 import {clearAuth} from '@/utils/auth';
 import {useTheme} from '@/utils/themeContext';
 import {useVersionCheck} from '@/hooks/useVersionCheck';
-import {useHeartbeat} from '@/hooks/useHeartbeat';
 import {UpdateNotification} from './UpdateNotification';
 import {useEffect, useState} from 'react';
 import {SWR_CONSTANTS} from '@/utils/constants';
@@ -11,6 +10,32 @@ import {apiRequest} from '@/utils/api';
 // 区域不再硬编码：列表与中文名都由 /api/swr/regions 从华为云接口获取
 const DEFAULT_REGION = 'cn-north-4';
 const REGION_STORAGE_KEY = SWR_CONSTANTS.CURRENT_REGION_KEY;
+// 区域探测要逐区域请求，冷启动时有十几秒。把上次结果缓存下来先渲染，再后台刷新。
+const REGION_CACHE_KEY = 'pocker:regions:v1';
+const REGION_CACHE_TTL_MS = 60 * 60 * 1000;
+
+const readRegionCache = () => {
+    try {
+        const raw = localStorage.getItem(REGION_CACHE_KEY);
+        if (!raw) return null;
+
+        const cached = JSON.parse(raw);
+        if (!cached?.at || Date.now() - cached.at > REGION_CACHE_TTL_MS) {
+            return null;
+        }
+        return cached.payload || null;
+    } catch (error) {
+        return null;
+    }
+};
+
+const writeRegionCache = (payload) => {
+    try {
+        localStorage.setItem(REGION_CACHE_KEY, JSON.stringify({at: Date.now(), payload}));
+    } catch (error) {
+        // 存不下就算了，不影响功能
+    }
+};
 
 export default function Navigation() {
     const router = useRouter();
@@ -20,9 +45,6 @@ export default function Navigation() {
     const [regions, setRegions] = useState([]);
     const [multipleRegions, setMultipleRegions] = useState(false);
     const [regionsLoading, setRegionsLoading] = useState(true);
-
-    // 添加心跳检测
-    useHeartbeat();
 
     useEffect(() => {
         initRegion();
@@ -41,6 +63,16 @@ export default function Navigation() {
             setCurrentRegion(savedRegion);
         }
 
+        // 有上次的探测结果就先把下拉填上，不必每次都干等一轮。
+        // 注意这里在 await 之前就把 state 设好了，所以首次渲染用的是缓存，
+        // 网络结果回来后再覆盖。
+        const cached = readRegionCache();
+        if (cached?.regions?.length) {
+            setRegions(cached.regions);
+            setMultipleRegions((cached.withNamespaces?.length || 0) > 1);
+            setRegionsLoading(false);
+        }
+
         try {
             // 让服务端根据 AK/SK 自动识别区域，无需用户理解区域概念
             const response = await apiRequest('/api/swr/regions');
@@ -49,6 +81,7 @@ export default function Navigation() {
 
             if (payload?.regions?.length) {
                 setRegions(payload.regions);
+                writeRegionCache(payload);
             }
 
             if (savedRegion) return;
