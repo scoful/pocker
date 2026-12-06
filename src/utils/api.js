@@ -1,5 +1,5 @@
 import {getAccessKey} from './auth';
-import {SWR_CONSTANTS} from '@/utils/constants';
+import {getEffectiveRegion} from './currentRegion';
 
 /**
  * 创建统一的API请求方法
@@ -8,8 +8,8 @@ import {SWR_CONSTANTS} from '@/utils/constants';
  * @returns {Promise<Response>}
  */
 export const apiRequest = async (url, options = {}) => {
-    // 获取当前region
-    const currentRegion = localStorage.getItem(SWR_CONSTANTS.CURRENT_REGION_KEY) || '';
+    // 生效中的区域：优先内存（可能是尚未落盘的临时选择），其次 localStorage
+    const currentRegion = getEffectiveRegion();
 
     // 合并headers
     const headers = {

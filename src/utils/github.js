@@ -21,27 +21,38 @@ const getSodium = () => {
 };
 
 // 获取当前github用户信息
+// 一次转存会走到这里 3 次（写 Secrets、写工作流、触发各一次），每次都是一个 /user 请求，
+// 而进程生命周期内 token 不会变，所以把登录名缓存在进程里。只在成功时缓存，
+// 失败就把缓存清空，避免一次网络抖动把这个实例永久钉死。
+let usernamePromise = null;
 const getUsername = async () => {
-    try {
-        if (!GITHUB_TOKEN) {
-            throw new Error('GitHub Token未设置,请在环境变量中配置GITHUB_TOKEN');
-        }
-        const response = await fetch('https://api.github.com/user', {
-            headers: {
-                'Authorization': `Bearer ${GITHUB_TOKEN}`,
-                'Accept': 'application/vnd.github.v3+json'
-            }
-        });
-
-        if (!response.ok) {
-            throw new Error('获取用户信息失败');
-        }
-
-        const data = await response.json();
-        return data.login;
-    } catch (error) {
-        throw error;
+    if (!GITHUB_TOKEN) {
+        throw new Error('GitHub Token未设置,请在环境变量中配置GITHUB_TOKEN');
     }
+
+    if (!usernamePromise) {
+        usernamePromise = (async () => {
+            const response = await fetch('https://api.github.com/user', {
+                headers: {
+                    'Authorization': `Bearer ${GITHUB_TOKEN}`,
+                    'Accept': 'application/vnd.github.v3+json'
+                }
+            });
+
+            if (!response.ok) {
+                throw new Error('获取用户信息失败');
+            }
+
+            const data = await response.json();
+            return data.login;
+        })();
+
+        usernamePromise.catch(() => {
+            usernamePromise = null;
+        });
+    }
+
+    return usernamePromise;
 };
 
 export const checkGithubRepo = async (repoName = TRANSFER_REPO_NAME) => {
@@ -629,9 +640,14 @@ export const getLatestTag = async () => {
         });
         const data = await response.json();
 
+        // 仓库没有 tag（空数组）、或接口返回 {message: ...} 时，data[0] 取不到值。
+        // 以前这里直接读 data[0].name 会抛异常，被上层 catch 吞掉，
+        // 表现就是"更新提醒永远不出现"。
+        const latestVersion = Array.isArray(data) && data[0] ? data[0].name : null;
+
         return {
             currentVersion: APP_CONFIG.version,
-            latestVersion: data[0].name || null
+            latestVersion
         };
     } catch (error) {
         console.error('Failed to fetch version:', error);

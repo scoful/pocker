@@ -7,7 +7,7 @@ const handler = async (req, res) => {
     }
 
     // 从请求头获取region
-    const region = req.headers['x-region'] || 'cn-north-4';
+    const region = req.headers['x-region']; // 默认值由 withAuth 补齐
 
     try {
         // 设置SWR客户端的region

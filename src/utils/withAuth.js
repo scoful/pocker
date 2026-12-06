@@ -1,5 +1,6 @@
 import {verifyAccessKey} from '@/utils/accessKey';
 import {clearFailures, getClientId, getLimitStatus, recordFailure} from '@/utils/attemptLimiter';
+import {SWR_CONSTANTS} from '@/utils/constants';
 
 // 失败请求稍微拖一下，抬高枚举成本；成功路径不受影响
 const FAILURE_DELAY_MS = 500;
@@ -23,6 +24,13 @@ export function withAuth(handler) {
         }
 
         clearFailures(clientId);
+
+        // 区域默认值统一在这里补齐。下游处理函数直接读 req.headers['x-region'] 就够了，
+        // 不必每个路由各写一遍 'cn-north-4'（原来分散在 14 个文件里，改一次要动 14 处）
+        if (!req.headers['x-region']) {
+            req.headers['x-region'] = SWR_CONSTANTS.DEFAULT_REGION;
+        }
+
         return handler(req, res);
     };
 }

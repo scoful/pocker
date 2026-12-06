@@ -1,18 +1,25 @@
 import {useRouter} from 'next/router';
-import {clearAuth} from '@/utils/auth';
+import {clearAuth, isAuthenticated} from '@/utils/auth';
 import {useTheme} from '@/utils/themeContext';
 import {useVersionCheck} from '@/hooks/useVersionCheck';
 import {UpdateNotification} from './UpdateNotification';
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {SWR_CONSTANTS} from '@/utils/constants';
 import {apiRequest} from '@/utils/api';
+import {useRegion} from '@/utils/regionContext';
 
 // 区域不再硬编码：列表与中文名都由 /api/swr/regions 从华为云接口获取
-const DEFAULT_REGION = 'cn-north-4';
+const DEFAULT_REGION = SWR_CONSTANTS.DEFAULT_REGION;
 const REGION_STORAGE_KEY = SWR_CONSTANTS.CURRENT_REGION_KEY;
 // 区域探测要逐区域请求，冷启动时有十几秒。把上次结果缓存下来先渲染，再后台刷新。
-const REGION_CACHE_KEY = 'pocker:regions:v1';
+// v2：返回体字段变了（namespaces -> namespaceCount/imageCount），旧缓存要作废
+const REGION_CACHE_KEY = 'pocker:regions:v2';
 const REGION_CACHE_TTL_MS = 60 * 60 * 1000;
+// 单个请求就给足预算（实测冷连接最坏约 28s），不再拆成"先要个半份、稍后再补"。
+// 服务端对应路由的 maxDuration 已放到 90s，留出余量
+const REGION_PROBE_BUDGET_MS = 60000;
+// 只有在"结果不完整"或"请求失败"时才补一次
+const RETRY_DELAY_MS = 3000;
 
 const readRegionCache = () => {
     try {
@@ -41,74 +48,174 @@ export default function Navigation() {
     const router = useRouter();
     const {isDark, toggleTheme} = useTheme();
     const {needsUpdate} = useVersionCheck();
-    const [currentRegion, setCurrentRegion] = useState('');
+    // 区域由 RegionProvider 统一持有：初值是它从 localStorage 恢复的，
+    // 换区域时由它递增 regionVersion 驱动页面重新取数
+    const {region: currentRegion, switchRegion, previewRegion} = useRegion();
     const [regions, setRegions] = useState([]);
     const [multipleRegions, setMultipleRegions] = useState(false);
     const [regionsLoading, setRegionsLoading] = useState(true);
+    const mounted = useRef(true);
+    const retryTimer = useRef(null);
 
     useEffect(() => {
+        // reactStrictMode 下开发环境会把 effect 跑两次（mount → cleanup → mount）。
+        // 这里必须重新置为 true，否则第二次挂载后 mounted 一直是 false，所有 setState 都会被跳过
+        mounted.current = true;
         initRegion();
+        return () => {
+            mounted.current = false;
+            if (retryTimer.current) clearTimeout(retryTimer.current);
+        };
     }, []);
 
     const applyRegion = (region) => {
-        setCurrentRegion(region);
-        localStorage.setItem(REGION_STORAGE_KEY, region);
+        if (mounted.current) switchRegion(region);
+    };
+
+    // 失败时的兜底只影响当前这次渲染，不写 localStorage：
+    // 一旦写进去就会被当成"用户选过的区域"，补跑回来后就再也不敢自动识别了
+    const showFallbackRegion = (region) => {
+        if (mounted.current) previewRegion(region);
+    };
+
+    const fetchRegions = async ({budgetMs, force}) => {
+        const params = new URLSearchParams({budget: String(budgetMs)});
+        if (force) params.set('force', '1');
+
+        const response = await apiRequest(`/api/swr/regions?${params.toString()}`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.success || !data.data) {
+            const error = new Error(data.message || `自动识别区域失败（HTTP ${response.status}）`);
+            error.status = response.status;
+            throw error;
+        }
+        return data.data;
+    };
+
+    // 从一份探测结果里选区域：有镜像的区域中取镜像最多的那个（服务端已按镜像数降序排好）；
+    // 真有并列时优先默认区域，免得按接口顺序把用户从常用区域上挪走
+    const pickRegion = (payload) => {
+        const topImages = payload.withData?.[0]?.imageCount || 0;
+        const preferredOnTie = payload.withData?.find(
+            item => item.imageCount === topImages && item.region === DEFAULT_REGION
+        );
+
+        return payload.detected
+            || preferredOnTie?.region
+            || payload.withData?.[0]?.region
+            || payload.regions?.[0]?.region
+            || DEFAULT_REGION;
+    };
+
+    // 把"选中哪个区域"落实到界面与请求头。persist=true 表示这个结论是可靠的
+    // （完整探测结果或本地缓存），可以落盘；只有"探测被截断"的临时结论才用 preview
+    const resolveRegion = (region, {persist}) => {
+        // 结论正好是服务端默认区域、且还没落盘时：请求头为空也落到这个区域，
+        // 既不必落盘，也不必重挂载重取
+        if (region === DEFAULT_REGION && !localStorage.getItem(REGION_STORAGE_KEY)) {
+            showFallbackRegion(region);
+            return;
+        }
+
+        if (persist) {
+            // switchRegion 会递增 regionVersion，_app 随即给页面换 key 让它重挂载，
+            // mount 里的取数 effect 就会用新区域重新拉一遍 —— 不必再整页 reload
+            applyRegion(region);
+        } else {
+            showFallbackRegion(region);
+        }
+    };
+
+    // 把一次探测结果落到界面；返回 true 表示还需要补一次（结果被预算截断）
+    const applyRegionsPayload = (payload, savedRegion) => {
+        if (!mounted.current) return false;
+
+        if (payload.regions?.length) {
+            setRegions(payload.regions);
+        }
+        setMultipleRegions((payload.withData?.length || 0) > 1);
+
+        // 只有完整结果才写 1 小时缓存：残缺结果只值这几十秒，不能缓存住
+        if (!payload.partial) {
+            writeRegionCache(payload);
+        }
+
+        // 用户已选过区域：一切照旧，只等完整列表把下拉补齐
+        if (savedRegion) {
+            return payload.partial === true;
+        }
+
+        // 截断的结果只用来把页面先跑起来，不落盘，等补跑拿到完整列表还能改
+        resolveRegion(pickRegion(payload), {persist: !payload.partial});
+        return payload.partial === true;
     };
 
     const initRegion = async () => {
+        // 未登录（含首帧 loading 分支会先挂载一次导航栏的情况）就别探测：
+        // 没有 accessKey 时这个请求注定 401，纯属白发一次请求 + 刷一条报错
+        if (!isAuthenticated()) return;
+
         const savedRegion = localStorage.getItem(REGION_STORAGE_KEY);
 
-        // 已有保存的区域时先用它渲染，不阻塞界面；区域列表在后台补齐
+        // 已有保存的区域时立刻同步到内存（值没变时 switchRegion 不会触发重新取数）
         if (savedRegion) {
-            setCurrentRegion(savedRegion);
+            switchRegion(savedRegion);
         }
 
-        // 有上次的探测结果就先把下拉填上，不必每次都干等一轮。
-        // 注意这里在 await 之前就把 state 设好了，所以首次渲染用的是缓存，
-        // 网络结果回来后再覆盖。
+        // 有上次的探测结果就先把下拉填上，并且直接沿用缓存里的结论定区域：
+        // 这样有缓存的访问完全不用等网络，页面立刻就能取数
         const cached = readRegionCache();
         if (cached?.regions?.length) {
             setRegions(cached.regions);
-            setMultipleRegions((cached.withNamespaces?.length || 0) > 1);
+            setMultipleRegions((cached.withData?.length || 0) > 1);
             setRegionsLoading(false);
+
+            if (!savedRegion) {
+                resolveRegion(pickRegion(cached), {persist: true});
+            }
         }
 
+        let needFullProbe = false;
         try {
             // 让服务端根据 AK/SK 自动识别区域，无需用户理解区域概念
-            const response = await apiRequest('/api/swr/regions');
-            const data = await response.json();
-            const payload = data.success ? data.data : null;
-
-            if (payload?.regions?.length) {
-                setRegions(payload.regions);
-                writeRegionCache(payload);
-            }
-
-            if (savedRegion) return;
-
-            const fallback = payload?.detected
-                || payload?.withNamespaces?.[0]?.region
-                || payload?.regions?.[0]?.region
-                || DEFAULT_REGION;
-
-            setMultipleRegions((payload?.withNamespaces?.length || 0) > 1);
-            applyRegion(fallback);
-            // 首次自动识别出的区域如果不是页面默认用的那个，重新加载一次以拉取正确区域的数据
-            if (fallback !== DEFAULT_REGION) {
-                router.reload();
-            }
+            const payload = await fetchRegions({budgetMs: REGION_PROBE_BUDGET_MS});
+            needFullProbe = applyRegionsPayload(payload, savedRegion);
         } catch (error) {
+            // 以前这里把区域写成默认值就结束了：探测一超时，用户就永久停在
+            // cn-north-4，下拉里也没有别的区域可选。现在只保证界面能用，然后补一次
             console.error('自动识别区域失败:', error);
-            applyRegion(savedRegion || DEFAULT_REGION);
+            if (!savedRegion) {
+                showFallbackRegion(DEFAULT_REGION);
+            }
+            // 401 就别重试了，再试还是 401；登录后导航栏会重新挂载并重新探测
+            needFullProbe = error.status !== 401;
         } finally {
-            setRegionsLoading(false);
+            if (mounted.current) {
+                setRegionsLoading(false);
+            }
         }
+
+        if (!needFullProbe || !mounted.current) return;
+
+        if (retryTimer.current) clearTimeout(retryTimer.current);
+        retryTimer.current = setTimeout(async () => {
+            if (!mounted.current) return;
+            try {
+                const payload = await fetchRegions({
+                    budgetMs: REGION_PROBE_BUDGET_MS,
+                    force: true
+                });
+                // 补跑期间用户可能自己选了区域，重新读一次，别把用户的选择盖掉
+                applyRegionsPayload(payload, localStorage.getItem(REGION_STORAGE_KEY));
+            } catch (error) {
+                console.error('区域探测补跑失败:', error);
+            }
+        }, RETRY_DELAY_MS);
     };
 
     const handleRegionChange = (event) => {
+        // 切换区域后由 regionVersion 驱动页面重新取数，不再整页刷新
         applyRegion(event.target.value);
-        // 刷新页面，应用新的region设置
-        router.reload();
     };
 
     const menuItems = [
@@ -124,10 +231,10 @@ export default function Navigation() {
     const regionOptions = (() => {
         const list = [...regions];
         if (currentRegion && !list.some(item => item.region === currentRegion)) {
-            list.unshift({region: currentRegion, name: currentRegion, namespaces: []});
+            list.unshift({region: currentRegion, name: currentRegion, namespaceCount: 0, imageCount: 0});
         }
         if (!list.length) {
-            list.push({region: DEFAULT_REGION, name: DEFAULT_REGION, namespaces: []});
+            list.push({region: DEFAULT_REGION, name: DEFAULT_REGION, namespaceCount: 0, imageCount: 0});
         }
         return list;
     })();
@@ -187,7 +294,7 @@ export default function Navigation() {
                                 ) : (
                                     regionOptions.map((item) => (
                                         <option key={item.region} value={item.region}>
-                                            {item.name}{item.namespaces?.length ? `（${item.namespaces.length} 个组织）` : ''}
+                                            {item.name}
                                         </option>
                                     ))
                                 )}

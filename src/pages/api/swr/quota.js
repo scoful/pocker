@@ -1,17 +1,14 @@
 import {withAuth} from '@/utils/withAuth';
 import {getQuota, setSwrRegion} from '@/utils/swr';
-import {cors, runMiddleware} from '@/middleware/cors';
 
+// 页面与接口同源，浏览器不需要 CORS，刻意不挂跨域中间件
 const handler = async (req, res) => {
-    // 运行 CORS 中间件
-    await runMiddleware(req, res, cors);
-
     if (req.method !== 'GET') {
         res.setHeader('Allow', ['GET']);
         res.status(405).end(`Method ${req.method} Not Allowed`);
     } else {
         // 从请求头获取region
-        const region = req.headers['x-region'] || 'cn-north-4';
+        const region = req.headers['x-region']; // 默认值由 withAuth 补齐
 
         try {
             // 设置SWR客户端的region

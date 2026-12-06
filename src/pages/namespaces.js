@@ -8,6 +8,8 @@ import {useTour} from '@/hooks/useTour';
 import withPageAuth from '@/utils/withPageAuth';
 import {APP_CONFIG} from '@/config/version';
 import {apiRequest} from '@/utils/api';
+import {REGION_LOADING_HINT} from '@/utils/constants';
+import {useRegion} from '@/utils/regionContext';
 
 function NamespacesPage() {
     const router = useRouter();
@@ -24,17 +26,21 @@ function NamespacesPage() {
     });
     const [isAuth, setIsAuth] = useState(false);
     const {startTour} = useTour('namespaces');
+    const {regionReady} = useRegion();
 
     useEffect(() => {
-        setIsAuth(isAuthenticated());
-        setLoading(false);
+        const authed = isAuthenticated();
+        setIsAuth(authed);
+        // 已登录时先不关 loading：等区域确定、取数完成后再关，
+        // 免得先拿服务端默认区域拉一遍、区域定了又拉一遍
+        if (!authed) setLoading(false);
     }, []);
 
     useEffect(() => {
-        if (isAuth) {
+        if (isAuth && regionReady) {
             fetchNamespaces();
         }
-    }, [isAuth]);
+    }, [isAuth, regionReady]);
 
     const fetchNamespaces = async () => {
         setLoading(true);
@@ -133,7 +139,11 @@ function NamespacesPage() {
         }
     };
 
-    if (loading) {
+    // 已登录时要等区域确定、并且首屏数据到位，期间统一按 loading 处理，
+    // 否则登录那一刻会先渲染出空列表
+    const waitingForFirstLoad = isAuth && (!regionReady || (!namespaces && !error));
+
+    if (loading || waitingForFirstLoad) {
         return (
             <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
                 <Navigation/>
@@ -143,7 +153,9 @@ function NamespacesPage() {
                             <div className="flex flex-col items-center">
                                 <div
                                     className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 dark:border-blue-500 mb-4"></div>
-                                <p className="text-gray-500 dark:text-gray-400">正在加载命名空间...</p>
+                                <p className="text-gray-500 dark:text-gray-400">
+                                    {regionReady ? '正在加载命名空间...' : REGION_LOADING_HINT}
+                                </p>
                             </div>
                         </div>
                     </div>

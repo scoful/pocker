@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {apiRequest} from '@/utils/api';
 import {VERSION_CONSTANTS} from '@/utils/constants';
+import {isAuthenticated} from '@/utils/auth';
 
 export function useVersionCheck() {
     const [needsUpdate, setNeedsUpdate] = useState(false);
@@ -10,6 +11,10 @@ export function useVersionCheck() {
         const checkVersion = async () => {
             // 如果已经在检查中，则跳过
             if (isChecking.current) return;
+
+            // 未登录就别问了：登录页也会渲染导航栏（loading 分支），
+            // 而这时请求注定 401，白刷一条控制台报错
+            if (!isAuthenticated()) return;
 
             // 检查是否在24小时内关闭过
             const dismissedAt = localStorage.getItem(VERSION_CONSTANTS.NOTIFICATION_DISMISS_KEY);

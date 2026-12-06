@@ -3,8 +3,6 @@ import {withAuth} from '@/utils/withAuth';
 import {verifySourceImage} from '@/utils/sourceImageCheck';
 import {validateImageAddress} from '@/utils/validation';
 
-const DEFAULT_REGION = 'cn-north-4';
-
 const handler = async (req, res) => {
     if (req.method !== 'POST') {
         return res.status(405).json({message: '方法不允许'});
@@ -19,7 +17,7 @@ const handler = async (req, res) => {
         });
     }
 
-    const region = req.headers['x-region'] || DEFAULT_REGION;
+    const region = req.headers['x-region']; // 默认值由 withAuth 补齐
     const targetValidation = validateImageAddress(targetImage);
 
     if (!targetValidation.isValid) {

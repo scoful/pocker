@@ -36,7 +36,7 @@ git commit -m "Release v0.2.3: 新功能描述"
 # 创建并推送tag
 git tag v0.2.3
 git push origin v0.2.3
-git push origin main
+git push origin master
 ```
 
 ### 3. 版本发布检查清单
@@ -116,7 +116,7 @@ if [ "$UPSTREAM_HASH" != "$LOCAL_HASH" ]; then
     # 提交更改
     git add .
     git commit -m "Sync with scoful/pocker"
-    git push origin main
+    git push origin master
 fi
 ```
 

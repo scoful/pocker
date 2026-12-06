@@ -7,7 +7,7 @@ const handler = async (req, res) => {
     }
 
     // 工作流内容只与区域和凭据有关，与具体某次转存无关，因此可以幂等地重复创建
-    const region = req.headers['x-region'] || 'cn-north-4';
+    const region = req.headers['x-region']; // 默认值由 withAuth 补齐
 
     try {
         const result = await ensureTransferWorkflow(region);

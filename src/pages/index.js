@@ -8,6 +8,8 @@ import CreateTagModal from '@/components/CreateTagModal';
 import {useTour} from '@/hooks/useTour';
 import {APP_CONFIG} from '@/config/version';
 import {apiRequest} from '@/utils/api';
+import {REGION_LOADING_HINT} from '@/utils/constants';
+import {useRegion} from '@/utils/regionContext';
 import {validateRepositoryName, getValidationHint} from '@/utils/validation';
 
 // 记住"不再提示访问密钥强度"，避免每次登录都唠叨
@@ -43,17 +45,21 @@ export default function HomePage() {
     const [selectedRepo, setSelectedRepo] = useState(null);
     const [createTagRepo, setCreateTagRepo] = useState(null);
     const {startTour} = useTour('home');
+    const {regionReady} = useRegion();
 
     useEffect(() => {
-        setIsAuth(isAuthenticated());
-        setLoading(false);
+        const authed = isAuthenticated();
+        setIsAuth(authed);
+        // 已登录时先不关 loading：等区域确定、取数完成后再关。
+        // 否则会先拿服务端默认区域拉一遍列表，区域定了还得再拉一遍
+        if (!authed) setLoading(false);
     }, []);
 
     useEffect(() => {
-        if (isAuth) {
+        if (isAuth && regionReady) {
             fetchRepositories(currentPage);
         }
-    }, [isAuth, currentPage, pageSize]);
+    }, [isAuth, regionReady, currentPage, pageSize]);
 
     const fetchRepositories = async (page, search = searchKey) => {
         setLoading(true);
@@ -334,7 +340,11 @@ export default function HomePage() {
         await fetchRepositories(currentPage);
     }
 
-    if (loading) {
+    // 已登录时要等区域确定、并且首屏数据到位，期间统一按 loading 处理。
+    // 否则登录那一刻会先渲染出空表格（"暂无镜像数据"），看着像卡住或异常
+    const waitingForFirstLoad = isAuth && (!regionReady || (!repositories && !error));
+
+    if (loading || waitingForFirstLoad) {
         return (
             <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
                 <Navigation/>
@@ -344,7 +354,9 @@ export default function HomePage() {
                             <div className="flex flex-col items-center">
                                 <div
                                     className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 dark:border-blue-500 mb-4"></div>
-                                <p className="text-gray-500 dark:text-gray-400">正在加载镜像仓库...</p>
+                                <p className="text-gray-500 dark:text-gray-400">
+                                    {regionReady ? '正在加载镜像仓库...' : REGION_LOADING_HINT}
+                                </p>
                             </div>
                         </div>
                     </div>

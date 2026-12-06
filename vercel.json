@@ -3,6 +3,9 @@
   "functions": {
     "src/pages/api/**/*.js": {
       "maxDuration": 30
+    },
+    "src/pages/api/swr/regions.js": {
+      "maxDuration": 90
     }
   }
 }

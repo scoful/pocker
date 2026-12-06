@@ -3,6 +3,7 @@ import ConfirmModal from '@/components/ConfirmModal';
 import Modal from '@/components/Modal';
 import {SWR_CONSTANTS} from '@/utils/constants';
 import {apiRequest} from '@/utils/api';
+import {getEffectiveRegion} from '@/utils/currentRegion';
 import {validateTag, validateImageAddress, getValidationHint} from '@/utils/validation';
 
 const SOURCE_REGISTRY_CONFIG = {
@@ -49,7 +50,7 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
     const pollStoppedRef = useRef(true);
     const [showConfirm, setShowConfirm] = useState(false); // 控制确认模态框的显示
     const [isOfficial, setIsOfficial] = useState(true); // 默认是官方镜像
-    const currentRegion = localStorage.getItem(SWR_CONSTANTS.CURRENT_REGION_KEY) || 'cn-north-4';
+    const currentRegion = getEffectiveRegion() || SWR_CONSTANTS.DEFAULT_REGION;
     const currentSourceRegistryConfig = SOURCE_REGISTRY_CONFIG[sourceRegistry];
 
     // 关闭弹窗（组件卸载）时停止轮询

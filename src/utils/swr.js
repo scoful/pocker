@@ -2,10 +2,15 @@ const core = require('@huaweicloud/huaweicloud-sdk-core');
 const swr = require('@huaweicloud/huaweicloud-sdk-swr/v2/public-api');
 // 注意：IAM SDK 的 public-api 存在打包缺陷（会 require 一个不存在的 "GlobalCredentials,BasicCredentials" 文件），
 // 因此这里直接引用 IamClient，凭据类用 core 的 GlobalCredentials。
+//
+// 另注：core 的 http/DefaultUserAgent.js 在运行时会 require('uuid')，但 SDK 自己没把它
+// 声明进依赖，所以 package.json 里的 uuid 不是多余的——删掉它，所有走 SDK 的接口都会 500。
 const iam = require('@huaweicloud/huaweicloud-sdk-iam/v3/IamClient');
 const swrRegion = require('@huaweicloud/huaweicloud-sdk-swr/v2/SwrRegion');
+import {SWR_CONSTANTS} from './constants';
 
-const DEFAULT_REGION = 'cn-north-4';
+// 默认区域只从 constants 取，避免同一个值散落在服务端和客户端多处
+const DEFAULT_REGION = SWR_CONSTANTS.DEFAULT_REGION;
 const IAM_ENDPOINT = 'https://iam.myhuaweicloud.com';
 // 系统内置项目的 name 形如 cn-north-4；用于过滤掉 OBS 等非区域项目
 const REGION_NAME_PATTERN = /^[a-z]{2,}-[a-z0-9-]+-\d+$/;
@@ -95,12 +100,16 @@ export const listRegionNames = async () => {
     }, {});
 };
 
-// 探测各区域下已有的组织（命名空间）。无权限或该区域不承载 SWR 时跳过该区域。
+// 逐区域探测账号在该区域的使用情况。一次 showDomainOverview 就能同时拿到
+// 组织数/仓库数/镜像数，请求数与原来逐个 listNamespaces 一样，但信号强得多。
 //
-// 这一步本来就是并发的，但并发方式很关键：按批 Promise.all 等齐时，
-// 一个慢区域会让整批空转。改成"滑动窗口"——谁先回谁先补下一个，
-// 峰值并发不变，但不会出现等最慢那一个的空档。
-const probeRegionNamespaces = async (regionPlan, concurrency = 12) => {
+// 排序用"镜像数"而不是"组织数"：组织数极易在多个区域打平（各 1 个），一打平就只能
+// 按接口返回顺序瞎挑；镜像数才能真正区分"哪个区域是我在用的"。
+// 实测某账号：cn-north-4 有 77 个镜像 / 35 个仓库，其余 20 个区域全是 0。
+//
+// 另外这一步要防着贴住函数上限：实测 23 个区域并发 12 探测，冷连接时总墙钟约 28s
+// （单个 la-north-2 就要 23s），所以带一个总预算，到点就返回已拿到的部分并标记 partial。
+const probeRegionOverview = async (regionPlan, {concurrency = 12, budgetMs = 0} = {}) => {
     const results = new Array(regionPlan.length).fill(null);
     let cursor = 0;
 
@@ -111,29 +120,56 @@ const probeRegionNamespaces = async (regionPlan, concurrency = 12) => {
 
             try {
                 const client = buildSwrClient(region, projectId);
-                const res = await client.listNamespaces(new swr.ListNamespacesRequest());
-                const namespaces = ((res && res.namespaces) || []).map(n => n.name);
-                results[index] = {region, projectId, namespaces};
+                const res = await client.showDomainOverview(new swr.ShowDomainOverviewRequest());
+                results[index] = {
+                    region,
+                    projectId,
+                    // 字段名就是接口里的拼写 namspace_num，别改
+                    namespaceCount: (res && res.namspace_num) || 0,
+                    repoCount: (res && res.repo_num) || 0,
+                    imageCount: (res && res.image_num) || 0
+                };
             } catch (error) {
+                // 该区域未开通 SWR 或账号无权限（IAM user is forbidden in this region）
                 results[index] = null;
             }
         }
     };
 
-    const workers = Array.from(
-        {length: Math.min(concurrency, regionPlan.length)},
-        () => worker()
+    const workers = Promise.all(
+        Array.from({length: Math.min(concurrency, regionPlan.length)}, () => worker())
     );
-    await Promise.all(workers);
 
-    return results.filter(Boolean);
+    if (budgetMs > 0) {
+        let timer;
+        const deadline = new Promise((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), budgetMs);
+        });
+        // 两个 then 参数都要接住：预算先到点时 workers 还在跑，
+        // 它之后若失败会产生未处理的 rejection（Node 下直接终止进程）
+        const outcome = await Promise.race([workers.then(() => 'done', () => 'done'), deadline]);
+        clearTimeout(timer);
+
+        if (outcome === 'timeout') {
+            return {probed: results.filter(Boolean), partial: true};
+        }
+    } else {
+        await workers;
+    }
+
+    return {probed: results.filter(Boolean), partial: false};
 };
 
 // 探测开销较大（逐区域请求），进程内缓存一段时间，避免每次打开页面都重跑
 const DETECT_CACHE_TTL = 5 * 60 * 1000;
 let detectCache = {at: 0, data: null};
 
-export const detectRegions = async ({force = false} = {}) => {
+// 单个请求的探测预算：实测冷连接最坏约 28s。给到 60s 是为了让结果几乎总是完整的
+// （被截断时只能先拿半份列表定区域，等补跑回来会再刷一次）。到点仍未跑完就返回部分结果
+export const REGION_PROBE_DEFAULT_BUDGET_MS = 60000;
+export const REGION_PROBE_MAX_BUDGET_MS = 120000;
+
+export const detectRegions = async ({force = false, budgetMs = REGION_PROBE_DEFAULT_BUDGET_MS} = {}) => {
     if (!force && detectCache.data && Date.now() - detectCache.at < DETECT_CACHE_TTL) {
         return detectCache.data;
     }
@@ -143,23 +179,31 @@ export const detectRegions = async ({force = false} = {}) => {
         listRegionNames().catch(() => ({}))
     ]);
 
-    const probed = await probeRegionNamespaces(accountRegions);
+    const {probed, partial} = await probeRegionOverview(accountRegions, {budgetMs});
     const regions = probed
         .map(item => ({...item, name: nameMap[item.region] || item.region}))
-        .sort((a, b) => b.namespaces.length - a.namespaces.length);
+        // 主序是镜像数；镜像全为 0 时用组织数兜底排序，
+        // 这样"完全没有镜像"的账号也能落到"组织最多的那个区域"上
+        .sort((a, b) => (b.imageCount - a.imageCount) || (b.namespaceCount - a.namespaceCount));
 
-    const withNamespaces = regions.filter(item => item.namespaces.length > 0);
+    // "在用"= 该区域有镜像；其余区域仍列在下拉里，但没有内容可显示
+    const withData = regions.filter(item => item.imageCount > 0);
     // 允许用 HUAWEICLOUD_REGION 强制指定区域（自动识别不理想时的兜底）
     const forced = process.env.HUAWEICLOUD_REGION;
     const data = {
         regions,
-        withNamespaces,
+        withData,
+        partial,
         forced: forced || null,
-        // 只有一个区域有组织时可直接采用；多个时不猜，交给用户选
-        detected: forced || (withNamespaces.length === 1 ? withNamespaces[0].region : null)
+        // 只有一个区域有镜像时可直接采用；多个时不猜，交给客户端按镜像数取最多的那个。
+        // 结果不完整时同样不猜——凭一份残缺列表猜区域，会把用户钉在错误的区域上
+        detected: forced || (!partial && withData.length === 1 ? withData[0].region : null)
     };
 
-    detectCache = {at: Date.now(), data};
+    // 只有完整的探测结果才进缓存：残缺结果几十秒后就该被推翻，不能占着这 5 分钟
+    if (!partial) {
+        detectCache = {at: Date.now(), data};
+    }
     return data;
 };
 

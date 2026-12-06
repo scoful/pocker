@@ -3,6 +3,7 @@ import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import {SWR_CONSTANTS} from '@/utils/constants';
 import {apiRequest} from '@/utils/api';
+import {getEffectiveRegion} from '@/utils/currentRegion';
 
 export default function TagListModal({isOpen, onClose, repoName, namespace}) {
     const [loading, setLoading] = useState(true);
@@ -27,7 +28,7 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
     useEffect(() => {
         if (!isOpen) return;
 
-        const region = localStorage.getItem(SWR_CONSTANTS.CURRENT_REGION_KEY) || 'cn-north-4';
+        const region = getEffectiveRegion() || SWR_CONSTANTS.DEFAULT_REGION;
         setCurrentRegion(region);
 
         // 登录凭据由服务端根据 AK/SK 推导后下发，避免把 AK 打包进浏览器

@@ -8,7 +8,7 @@ const handler = async (req, res) => {
         return res.status(405).json({message: '方法不允许'});
     }
 
-    const region = req.headers['x-region'] || 'cn-north-4';
+    const region = req.headers['x-region']; // 默认值由 withAuth 补齐
 
     try {
         const registry = `swr.${region}.myhuaweicloud.com`;
