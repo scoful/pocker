@@ -11,7 +11,7 @@ const handler = async (req, res) => {
     try {
         const force = req.query.force === '1';
 
-        // 探测预算由调用方指定，默认给足 30s（实测冷连接最坏约 28s）。
+        // 探测预算由调用方指定，默认给足 60s（实测冷连接最坏约 28s）。
         // 这里夹在 [5s, 上限] 之间，避免被传成 0 或 10 分钟
         const requested = Number.parseInt(req.query.budget, 10);
         const budgetMs = Number.isFinite(requested)

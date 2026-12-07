@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
 import {SWR_CONSTANTS} from '@/utils/constants';
@@ -24,6 +24,14 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
     const [loginCommand, setLoginCommand] = useState('');
     const [showLoginCommand, setShowLoginCommand] = useState(false);
     const [currentRegion, setCurrentRegion] = useState('');
+    // 本弹窗里唯一会改数据的是"删除标签"（仓库的标签数会变）。
+    // 只查看标签就关闭时，父页面不该再拉一次仓库列表
+    const changedRef = useRef(false);
+
+    // 关闭时把"这次改没改数据"带回去，让父页面决定要不要刷新
+    const handleClose = () => {
+        onClose?.({changed: changedRef.current});
+    };
 
     useEffect(() => {
         if (!isOpen) return;
@@ -108,6 +116,8 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
 
     useEffect(() => {
         if (isOpen && repoName) {
+            // 每次打开都从"未改动"重新算，避免上一次的删除把这次也标记成已改动
+            changedRef.current = false;
             const initData = async () => {
                 setLoading(true);
                 await fetchTotalCount();
@@ -174,6 +184,7 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
             const data = await response.json();
 
             if (data.success) {
+                changedRef.current = true;
                 await fetchTags(currentPage);
             } else {
                 setError("删除标签失败：" + data.error);
@@ -232,7 +243,7 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
         <>
             <Modal
                 isOpen={isOpen}
-                onClose={onClose}
+                onClose={handleClose}
                 title={`镜像标签列表 - ${namespace}/${repoName}`}
                 maxWidth="max-w-4xl"
                 maxHeight="max-h-[93vh]"

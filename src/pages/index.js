@@ -36,6 +36,9 @@ export default function HomePage() {
     const [verifying, setVerifying] = useState(false);
     const [fetchNameSpacesIng, setFetchNameSpacesIng] = useState(false);
     const [namespaces, setNamespaces] = useState([]);
+    // 命名空间列表在一次页面访问期间不会变（只有 /namespaces 页面能改它，
+    // 而那需要离开本页、回来时组件已重新挂载），取到过就不必每次开弹窗都再要一遍
+    const [namespacesLoaded, setNamespacesLoaded] = useState(false);
     const [selectedNamespace, setSelectedNamespace] = useState('');
     const [deletingRepo, setDeletingRepo] = useState(null);
     const [deleteConfirm, setDeleteConfirm] = useState({
@@ -165,6 +168,7 @@ export default function HomePage() {
 
             if (data.success) {
                 setNamespaces(data.data.namespaces || []);
+                setNamespacesLoaded(true);
                 // 如果有命名空间，默认选中第一个
                 if (data.data.namespaces && data.data.namespaces.length > 0) {
                     setSelectedNamespace(data.data.namespaces[0].name);
@@ -179,6 +183,8 @@ export default function HomePage() {
 
     const handleOpenCreateModal = async () => {
         setShowCreateModal(true);
+        // 已经取到过就直接用，失败过（namespacesLoaded 仍为 false）才重试
+        if (namespacesLoaded) return;
         setFetchNameSpacesIng(true)
         await fetchNamespaces();
     };
@@ -329,15 +335,17 @@ export default function HomePage() {
     };
 
 
-    const handleCloseCreateTagModal = async (repo) => {
+    // 关闭弹窗时只有真的改过数据才刷新列表：单纯"查看标签"或"打开新增标签又取消"
+    // 不产生任何数据变化，没必要再请求一次（还会让整页闪一次 loading）
+    const handleCloseCreateTagModal = ({changed} = {}) => {
         setCreateTagRepo(null);
-        await fetchRepositories(currentPage);
+        if (changed) fetchRepositories(currentPage);
     }
 
-    const handleCloseTagListModal = async (repo) => {
+    const handleCloseTagListModal = ({changed} = {}) => {
         setSelectedRepo(null);
         setSelectedNamespace("")
-        await fetchRepositories(currentPage);
+        if (changed) fetchRepositories(currentPage);
     }
 
     // 已登录时要等区域确定、并且首屏数据到位，期间统一按 loading 处理。
@@ -800,7 +808,7 @@ export default function HomePage() {
                 {/* 标签列表模态框 */}
                 <TagListModal
                     isOpen={!!selectedRepo}
-                    onClose={() => handleCloseTagListModal()}
+                    onClose={handleCloseTagListModal}
                     repoName={selectedRepo}
                     namespace={selectedNamespace}
                 />
@@ -809,7 +817,7 @@ export default function HomePage() {
                 {createTagRepo && (
                     <CreateTagModal
                         isOpen={!!createTagRepo}
-                        onClose={() => handleCloseCreateTagModal()}
+                        onClose={handleCloseCreateTagModal}
                         repoName={createTagRepo.name}
                         namespace={createTagRepo.namespace}
                     />

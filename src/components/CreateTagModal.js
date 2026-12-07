@@ -203,6 +203,12 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
         setStatus('initial');
     };
 
+    // 只有转存真正跑完并成功（status 到 completed）才算改动了数据。
+    // 只是打开看看、或者填了一半就关，父页面不该再拉一次仓库列表
+    const handleClose = () => {
+        onClose?.({changed: status === 'completed'});
+    };
+
     // 轮询本次转存的状态。用 setTimeout 递归而不是 setInterval：
     // 请求慢时不会堆积，单次请求异常也不会中断整个流程。
     const startPolling = ({dispatchedAt, targetImage}) => {
@@ -433,7 +439,7 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
 
     return (
         <>
-            <Modal isOpen={isOpen} onClose={onClose} title="新增标签">
+            <Modal isOpen={isOpen} onClose={handleClose} title="新增标签">
                 <form onSubmit={handleSubmit}>
                     <div className="space-y-4">
                         <div>
@@ -563,7 +569,7 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
                         <div className="flex justify-end space-x-3 mt-6 pt-4 border-t border-gray-200 dark:border-gray-700">
                             <button
                                 type="button"
-                                onClick={onClose}
+                                onClick={handleClose}
                                 className="px-4 py-2 border border-gray-300 rounded-md text-sm hover:bg-gray-50 dark:hover:bg-gray-700 dark:bg-gray-600 dark:text-white"
                             >
                                 取消
