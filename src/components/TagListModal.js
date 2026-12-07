@@ -73,7 +73,8 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
         }
     };
 
-    // 获取总数的函数
+    // 获取总数的函数。失败时返回 null（而不是 0）：0 表示"确实没有标签"，
+    // 两者在"删空一页后要不要回退"的判断里含义完全不同
     const fetchTotalCount = async (search = searchKey) => {
         try {
             const response = await apiRequest(
@@ -86,10 +87,10 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
                 setTotalPages(Math.ceil(total / pageSize));
                 return total;
             }
-            return 0;
+            return null;
         } catch (error) {
             console.error('获取总数失败:', error);
-            return 0;
+            return null;
         }
     };
 
@@ -132,6 +133,24 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
             fetchTags(currentPage);
         }
     }, [currentPage, pageSize]);
+
+    // 删除成功后：总数和页数都变了，得重新算一遍；如果这一页被删空了就回退一页，
+    // 否则用户会停在一片空列表上。页码真的变了就交给上面的取数 effect，不在这里重复请求
+    const refreshAfterDelete = async () => {
+        const total = await fetchTotalCount();
+        if (total === null) {
+            // 总数没拿到，至少把当前页刷新一下
+            await fetchTags(currentPage);
+            return;
+        }
+
+        const lastPage = Math.max(1, Math.ceil(total / pageSize));
+        if (currentPage > lastPage) {
+            setCurrentPage(lastPage);
+            return;
+        }
+        await fetchTags(currentPage);
+    };
 
     const formatSize = (size) => {
         if (typeof size === 'string') return size;
@@ -185,7 +204,7 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
 
             if (data.success) {
                 changedRef.current = true;
-                await fetchTags(currentPage);
+                await refreshAfterDelete();
             } else {
                 setError("删除标签失败：" + data.error);
             }

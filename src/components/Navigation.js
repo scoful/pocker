@@ -108,15 +108,12 @@ export default function Navigation() {
     };
 
     // 把"选中哪个区域"落实到界面与请求头。persist=true 表示这个结论是可靠的
-    // （完整探测结果或本地缓存），可以落盘；只有"探测被截断"的临时结论才用 preview
+    // （完整探测结果或本地缓存），落盘；只有"探测被截断"的临时结论才用 preview
     const resolveRegion = (region, {persist}) => {
-        // 结论正好是服务端默认区域、且还没落盘时：请求头为空也落到这个区域，
-        // 既不必落盘，也不必重挂载重取
-        if (region === DEFAULT_REGION && !localStorage.getItem(REGION_STORAGE_KEY)) {
-            showFallbackRegion(region);
-            return;
-        }
-
+        // 这里以前有个特判：结论正好等于默认区域、且本地还没落盘时就不写 localStorage，
+        // 想省掉一次重挂载。副作用是 currentRegion 永远留不下来 —— 于是每次区域缓存
+        // （1 小时）一过期，下次打开又按"首次访问"整页等一遍探测（十几秒）。
+        // 完整结论和"用户自己选的区域"一样可靠，就该落盘，不该每小时重来一次
         if (persist) {
             // switchRegion 会递增 regionVersion，_app 随即给页面换 key 让它重挂载，
             // mount 里的取数 effect 就会用新区域重新拉一遍 —— 不必再整页 reload

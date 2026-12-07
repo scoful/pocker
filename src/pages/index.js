@@ -132,6 +132,24 @@ export default function HomePage() {
         }
     };
 
+    // 列表取数统一由下面 currentPage/pageSize 的 effect 驱动。
+    // 页码变了就只改状态、由 effect 去请求；页码没变（effect 不会重跑）才在这里手动刷。
+    // 否则"搜索并跳回第一页"会变成两次一模一样的请求，而"只清空搜索词"会一次都不发
+    const fetchAtPage = (page, search = searchKey) => {
+        // 注意：这里要按"目标值 vs 当前值"判断，不能直接读 searchKey —— setState 之后
+        // 闭包里的 searchKey 还是旧值，会判断成"页码也没变"从而什么都不做
+        const pageChanged = page !== currentPage;
+        if (search !== searchKey) {
+            setSearchKey(search);
+        }
+
+        if (pageChanged) {
+            setCurrentPage(page);
+            return;
+        }
+        fetchRepositories(page, search);
+    };
+
     const handlePageChange = (page) => {
         setCurrentPage(page);
     };
@@ -150,15 +168,13 @@ export default function HomePage() {
     // 新增处理回车事件的函数
     const handleKeyPress = (e) => {
         if (e.key === 'Enter') {
-            fetchRepositories(1, searchKey); // 触发搜索
-            setCurrentPage(1); // 重置到第一页
+            fetchAtPage(1); // 触发搜索并回到第一页
         }
     };
 
     // 新增处理搜索的函数
     const handleSearchClick = () => {
-        fetchRepositories(1, searchKey); // 触发搜索
-        setCurrentPage(1); // 重置到第一页
+        fetchAtPage(1); // 触发搜索并回到第一页
     };
 
     const fetchNamespaces = async () => {
@@ -240,8 +256,8 @@ export default function HomePage() {
                 setShowCreateModal(false);
                 setNewRepoName('');
                 setSelectedNamespace('');
-                // 刷新列表
-                await fetchRepositories(currentPage);
+                // 列表按更新时间倒序，新建的镜像在第一页；停在原来的页上会看不到它
+                fetchAtPage(1);
             } else {
                 setError("创建仓库失败：" + data.error);
                 setShowCreateModal(false);
@@ -250,7 +266,8 @@ export default function HomePage() {
             setError('创建仓库失败');
         } finally {
             setCreating(false);
-            setLoading(false);
+            // 列表的 loading 由 fetchRepositories 自己管，这里不再插手
+            // （否则会在请求还没回来时就把 loading 关掉）
         }
     };
 
@@ -427,8 +444,7 @@ export default function HomePage() {
                                     {searchKey && (
                                         <button
                                             onClick={() => {
-                                                setSearchKey('');
-                                                fetchRepositories(1, '');
+                                                fetchAtPage(1, '');
                                             }}
                                             className="absolute right-8 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-700"
                                             title="清除搜索"

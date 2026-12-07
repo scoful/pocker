@@ -556,7 +556,8 @@ export default function CreateTagModal({isOpen, onClose, repoName, namespace}) {
 
                         {status !== 'initial' && (
                             <div className="text-sm text-blue-600 dark:text-blue-400">
-                                注：可以直接关闭，然后在《构建日志》里看日志
+                                注：可以直接关闭，然后在《构建日志》里看日志；关闭后本页列表不会自动刷新，
+                                等转存成功后手动刷新一下即可
                             </div>
                         )}
 
