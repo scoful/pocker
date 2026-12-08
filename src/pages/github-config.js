@@ -256,15 +256,20 @@ function GithubConfigPage() {
                                 中转仓库工作流</h3>
                             {workflowExists ? (
                                 <div className="space-y-4">
-                                    <p className="text-sm text-gray-500 dark:text-gray-300">
-                                        工作流文件存在于 .github/workflows/docker-publish.yml
-                                    </p>
-                                    <div
-                                        className="bg-gray-100 dark:bg-gray-800 p-4 rounded-md border border-gray-200 dark:border-gray-300">
-                                        <pre className="text-sm overflow-x-auto text-gray-700 dark:text-white">
-                                            <code>{workflowContent}</code>
-                                        </pre>
-                                    </div>
+                                    {/* 文件内容很长，默认收起（原生 details，无状态管理）；展开后限高滚动，避免把下方区块顶出屏幕 */}
+                                    <details
+                                        className="bg-gray-100 dark:bg-gray-800 rounded-md border border-gray-200 dark:border-gray-300">
+                                        <summary
+                                            className="px-4 py-3 text-sm text-gray-600 dark:text-gray-300 cursor-pointer select-none hover:text-gray-800 dark:hover:text-gray-100">
+                                            工作流文件 .github/workflows/docker-publish.yml（点击展开/收起内容）
+                                        </summary>
+                                        <div className="px-4 pb-4">
+                                            <pre
+                                                className="text-sm overflow-auto max-h-96 text-gray-700 dark:text-white">
+                                                <code>{workflowContent}</code>
+                                            </pre>
+                                        </div>
+                                    </details>
                                 </div>
                             ) : (
                                 <div className="space-y-4">
