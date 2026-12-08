@@ -184,6 +184,9 @@ on:
       target:
         description: "目标镜像地址，形如 swr.<区域>.myhuaweicloud.com/<组织>/<仓库>:<标签>"
         required: true
+      source_digest:
+        description: 源镜像 digest（可选；提供后按摘要拉取，防止 tag 漂移）
+        required: false
 
 jobs:
   docker:
@@ -193,6 +196,7 @@ jobs:
     env:
       SOURCE_IMAGE: \${{ github.event.client_payload.source || inputs.source }}
       TARGET_IMAGE: \${{ github.event.client_payload.target || inputs.target }}
+      SOURCE_DIGEST: \${{ github.event.client_payload.source_digest || inputs.source_digest || '' }}
     steps:
       - name: Check image addresses
         run: |
@@ -201,7 +205,18 @@ jobs:
             echo "::error::没有拿到源镜像或目标镜像地址（client_payload 为空？）"
             exit 1
           fi
-          echo "源镜像: \${SOURCE_IMAGE}"
+          # digest 固定：优先按摘要拉取——源 tag 在"校验"与"拉取"之间漂移也不影响转存内容
+          if [ -n "\${SOURCE_DIGEST}" ]; then
+            case "\${SOURCE_IMAGE}" in
+              *@*) SRC_REF="\${SOURCE_IMAGE}" ;;                              # 地址本身已带 digest
+              *)   SRC_REF="\${SOURCE_IMAGE%:*}@\${SOURCE_DIGEST}" ;;         # 去掉 tag，换成摘要
+            esac
+            echo "源镜像已按 digest 固定：\${SRC_REF}"
+          else
+            SRC_REF="\${SOURCE_IMAGE}"
+            echo "未提供 digest，按 tag 拉取：\${SRC_REF}"
+          fi
+          echo "SRC_REF=\${SRC_REF}" >> "\${GITHUB_ENV}"
           echo "目标镜像: \${TARGET_IMAGE}"
 
       - name: Login to HuaWei SWR
@@ -225,7 +240,7 @@ jobs:
           # 登录凭据由登录步骤写入 docker 的 config.json，skopeo 复用同一份
           skopeo copy --all \\
             --authfile "\${DOCKER_CONFIG:-$HOME/.docker}/config.json" \\
-            "docker://\${SOURCE_IMAGE}" \\
+            "docker://\${SRC_REF}" \\
             "docker://\${TARGET_IMAGE}"
 
       - name: Copy image (all platforms, docker manifest list)
@@ -237,7 +252,7 @@ jobs:
           echo "::warning::源清单格式未被目标仓库接受，改写为 Docker 清单列表后重试"
           skopeo copy --all --format v2s2 \\
             --authfile "\${DOCKER_CONFIG:-$HOME/.docker}/config.json" \\
-            "docker://\${SOURCE_IMAGE}" \\
+            "docker://\${SRC_REF}" \\
             "docker://\${TARGET_IMAGE}"
 
       - name: Copy image (current platform only)
@@ -246,9 +261,9 @@ jobs:
         run: |
           set -euo pipefail
           echo "::warning::多架构转存失败，退化为只转存当前平台，arm64 等其它架构会缺失"
-          docker pull "\${SOURCE_IMAGE}"
+          docker pull "\${SRC_REF}"
           # 用镜像 ID 打标签，避免源地址带 digest 时 docker tag 解析失败
-          docker tag "$(docker inspect --format='{{.Id}}' "\${SOURCE_IMAGE}")" "\${TARGET_IMAGE}"
+          docker tag "$(docker inspect --format='{{.Id}}' "\${SRC_REF}")" "\${TARGET_IMAGE}"
           docker push "\${TARGET_IMAGE}"
 
       - name: Show image platforms
@@ -403,9 +418,9 @@ export const ensureTransferSecrets = async (region) => {
     return {updated: true};
 };
 
-// 触发一次转存。源镜像/目标镜像走 client_payload，不再靠重写工作流文件传递，
-// 因此并发触发不会互相覆盖（返回的 dispatchedAt 用于把这次触发和某个 run 对应起来）。
-export const triggerTransfer = async ({source, target}) => {
+// 触发一次转存。源镜像/目标镜像/digest 走 client_payload，不再靠重写工作流文件传递，
+// 因此并发触发不会互相覆盖（返回的 dispatchedAt 用于把这次触发和某个 run 对应起来）
+export const triggerTransfer = async ({source, target, sourceDigest = ''}) => {
     const username = await getUsername();
 
     // 先取时间戳再发请求：run 的 created_at 必然不早于它，便于按时间筛出本次触发的 run
@@ -422,7 +437,7 @@ export const triggerTransfer = async ({source, target}) => {
             },
             body: JSON.stringify({
                 event_type: 'startTransfer',
-                client_payload: {source, target}
+                client_payload: {source, target, sourceDigest}
             })
         }
     );
@@ -520,6 +535,35 @@ export const getWorkflowList = async ({page = 1, per_page = 10} = {}) => {
     } catch (error) {
         throw error;
     }
+};
+
+// 读取一次运行的失败步骤：run → jobs → steps，筛出 conclusion = failure 的名字。
+// 用于构建日志页在失败的 run 下直接展示"死在哪一步"
+export const getWorkflowFailedSteps = async (runId) => {
+    const username = await getUsername();
+    const response = await fetch(
+        `https://api.github.com/repos/${username}/${TRANSFER_REPO_NAME}/actions/run/${runId}/jobs?per_page=20`,
+        {
+            headers: {
+                'Authorization': `Bearer ${GITHUB_TOKEN}`,
+                'Accept': 'application/vnd.github.v3+json'
+            }
+        }
+    );
+
+    if (!response.ok) {
+        throw new Error(`获取运行任务失败（HTTP ${response.status}）`);
+    }
+
+    const data = await response.json();
+    return (data.jobs || [])
+        .map(job => ({
+            job: job.name,
+            failedSteps: (job.steps || [])
+                .filter(step => step.conclusion === 'failure')
+                .map(step => step.name)
+        }))
+        .filter(job => job.failedSteps.length > 0);
 };
 
 export const getLatestTag = async () => {

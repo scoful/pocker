@@ -198,6 +198,10 @@ const requestManifest = async (baseUrl, parsedImage, token) => {
     return response;
 };
 
+// manifest 响应头里的摘要：tag 指向多架构镜像时，Accept 里带 index 类型，
+// registry 返回的就是"清单列表摘要"——用它固定源镜像可保留全部架构
+const getManifestDigest = (response) => response.headers.get('docker-content-digest') || undefined;
+
 const checkRegistryManifest = async (baseUrl, parsedImage, source) => {
     try {
         const firstResponse = await requestManifest(baseUrl, parsedImage);
@@ -209,7 +213,8 @@ const checkRegistryManifest = async (baseUrl, parsedImage, source) => {
                 verdict: 'allow',
                 reason: null,
                 source,
-                canAnonymousPull: true
+                canAnonymousPull: true,
+                digest: getManifestDigest(firstResponse)
             });
         }
 
@@ -249,7 +254,8 @@ const checkRegistryManifest = async (baseUrl, parsedImage, source) => {
                     verdict: 'allow',
                     reason: null,
                     source,
-                    canAnonymousPull: true
+                    canAnonymousPull: true,
+                    digest: getManifestDigest(retryResponse)
                 });
             }
 
@@ -309,6 +315,12 @@ const checkDockerHubImage = async (parsedImage) => {
         }));
 
         if (response.status === 200) {
+            // hub API 只能确认 tag 存在，拿不到 digest；
+            // digest 要从 registry 的 manifest 响应头取（拿不到就退化为按 tag 转存）
+            const registryResult = await checkRegistryManifest('https://registry-1.docker.io', parsedImage, 'docker-registry-manifest');
+            if (registryResult.digest) {
+                return registryResult;
+            }
             return buildResult(parsedImage, {
                 success: true,
                 exists: true,

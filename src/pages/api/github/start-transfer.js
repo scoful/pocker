@@ -54,9 +54,13 @@ const handler = async (req, res) => {
         // 本次的镜像地址触发。三步放在一个请求里，避免中间被打断留下半成品状态
         await ensureTransferSecrets(region);
         const workflow = await ensureTransferWorkflow(region);
+
+        // digest 固定：校验阶段从 registry 拿到的清单摘要随 payload 传给工作流，
+        // 转存按摘要拉取——源 tag 在校验与拉取之间漂移也不影响内容（拿不到 digest 时退化为按 tag）
         const transfer = await triggerTransfer({
             source: sourceCheckResult.normalizedImage,
-            target: targetImage.trim()
+            target: targetImage.trim(),
+            sourceDigest: sourceCheckResult.digest || ''
         });
 
         res.status(200).json({

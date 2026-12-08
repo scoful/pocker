@@ -29,6 +29,7 @@ function WorkflowLogsPage() {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [logs, setLogs] = useState(null);
+    const [failSteps, setFailSteps] = useState({});
     const [currentPage, setCurrentPage] = useState(1);
     const [pageSize, setPageSize] = useState(10);
     const [totalPages, setTotalPages] = useState(1);
@@ -77,6 +78,27 @@ function WorkflowLogsPage() {
         const date = new Date(utcDate);
         return date.toLocaleString();
     };
+
+    // 失败的 run 逐个查询"死在哪一步"（构建日志页的辅助信息，查询失败静默忽略）
+    useEffect(() => {
+        if (!logs?.workflow_runs) return;
+        logs.workflow_runs
+            .filter(run => run.status === 'completed' && run.conclusion === 'failure')
+            .forEach(run => {
+                if (failSteps[run.id] !== undefined) return;
+                apiRequest(`/api/github/workflow-fail-steps?runId=${run.id}`)
+                    .then(response => response.json())
+                    .then(data => {
+                        if (data.success) {
+                            const text = (data.steps || [])
+                                .map(item => `${item.job}：${item.failedSteps.join('、')}`)
+                                .join('；') || '（未获取到步骤详情，点运行编号看 GitHub 日志）';
+                            setFailSteps(prev => ({...prev, [run.id]: text}));
+                        }
+                    })
+                    .catch(() => {});
+            });
+    }, [logs]);
 
     const handlePageChange = (page) => {
         setCurrentPage(page);
@@ -235,6 +257,14 @@ function WorkflowLogsPage() {
                                             <span className="block max-w-[38rem] truncate" title={getRunTitle(run)}>
                                                 {shortenRunTitle(getRunTitle(run))}
                                             </span>
+                                            {run.status === 'completed' && run.conclusion === 'failure' && failSteps[run.id] && (
+                                                <span
+                                                    className="block text-xs text-red-500 dark:text-red-400 mt-1"
+                                                    title={failSteps[run.id]}
+                                                >
+                                                    失败步骤：{failSteps[run.id]}
+                                                </span>
+                                            )}
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-gray-300">
                                             {{
