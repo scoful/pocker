@@ -143,7 +143,9 @@ const envVars = [
     {key: 'ACCESS_KEY', value: accessKey},
     {key: 'GITHUB_TOKEN', value: GITHUB_TOKEN},
     {key: 'HUAWEICLOUD_AK', value: process.env.HUAWEICLOUD_AK || ''},
-    {key: 'HUAWEICLOUD_SK', value: process.env.HUAWEICLOUD_SK || ''}
+    {key: 'HUAWEICLOUD_SK', value: process.env.HUAWEICLOUD_SK || ''},
+    // 站点内的"自动更新开关"要靠它定位代码仓库（自动更新工作流在代码仓库里，不在中转仓库）
+    {key: 'DEPLOY_REPO', value: `${gh.login}/${GITHUB_REPO}`}
 ];
 const missingCloud = envVars.filter(item => !item.value);
 if (missingCloud.length) {
@@ -169,7 +171,7 @@ if (originParts
 if (DRY) {
     console.log('\n[dry-run] 计划如下，未做任何变更：');
     console.log(`  1. 确保 GitHub 私有仓库 ${gh.login}/${GITHUB_REPO}，推送 origin/master → master`);
-    console.log(`  2. 确保 Vercel 项目 ${VERCEL_PROJECT}（framework=nextjs，git=${gh.login}/${GITHUB_REPO}，sso=${sso ? sso.deploymentType : '无'}，环境变量 4 个）`);
+    console.log(`  2. 确保 Vercel 项目 ${VERCEL_PROJECT}（framework=nextjs，git=${gh.login}/${GITHUB_REPO}，sso=${sso ? sso.deploymentType : '无'}，环境变量 5 个）`);
     console.log('  3. 触发生产部署并等待 READY');
     console.log('  4. 确保 GitHub 私有仓库 myDockerHub（中转仓库，工作流由网站首次转存时自动写）');
     console.log(`  5. 自动更新工作流：${autoUpdateEnabled ? '写入用户仓库（上游发版每 6 小时自动同步）' : '移除仓库里的自动更新工作流（若存在），确保处于关闭状态'}`);
@@ -252,7 +254,7 @@ if (!project) {
         process.exit(1);
     }
     // 对齐访问控制与环境变量（upsert 不会动别的变量）
-    warn('将复用它：改写它的 4 个环境变量（ACCESS_KEY / GITHUB_TOKEN / HUAWEICLOUD_AK / HUAWEICLOUD_SK，其他变量不动）并重设访问控制');
+    warn('将复用它：改写它的 5 个环境变量（ACCESS_KEY / GITHUB_TOKEN / HUAWEICLOUD_AK / HUAWEICLOUD_SK / DEPLOY_REPO，其他变量不动）并重设访问控制');
     await vPatchProject(VERCEL_TOKEN, teamId, VERCEL_PROJECT, {ssoProtection: sso});
     for (const item of envVars) {
         await vUpsertEnv(VERCEL_TOKEN, teamId, project.id, item);

@@ -18,6 +18,9 @@ function GithubConfigPage() {
     const [workflowContent, setWorkflowContent] = useState(null);
     const [creatingWorkflow, setCreatingWorkflow] = useState(false);
     const [isAuth, setIsAuth] = useState(false);
+    const [autoUpdate, setAutoUpdate] = useState({
+        loading: true, configured: false, enabled: false, repo: null, busy: false, error: null
+    });
     const {startTour} = useTour('github-config');
 
     useEffect(() => {
@@ -28,8 +31,45 @@ function GithubConfigPage() {
     useEffect(() => {
         if (isAuth) {
             checkRepo();
+            loadAutoUpdate();
         }
     }, [isAuth]);
+
+    const loadAutoUpdate = async () => {
+        setAutoUpdate((s) => ({...s, loading: true, error: null}));
+        try {
+            const response = await apiRequest('/api/github/auto-update');
+            const data = await response.json();
+            if (data.success) {
+                setAutoUpdate((s) => ({...s, loading: false, ...data.data}));
+            } else {
+                setAutoUpdate((s) => ({...s, loading: false, error: data.message || '读取失败'}));
+            }
+        } catch (error) {
+            setAutoUpdate((s) => ({...s, loading: false, error: '读取自动更新状态失败'}));
+        }
+    };
+
+    const toggleAutoUpdate = async () => {
+        setAutoUpdate((s) => ({...s, busy: true, error: null}));
+        try {
+            const response = await apiRequest('/api/github/auto-update', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({enabled: !autoUpdate.enabled})
+            });
+            const data = await response.json();
+            if (data.success) {
+                setAutoUpdate((s) => ({...s, busy: false, ...data.data}));
+            } else {
+                setAutoUpdate((s) => ({...s, busy: false, error: data.message || '操作失败'}));
+            }
+        } catch (error) {
+            setAutoUpdate((s) => ({...s, busy: false, error: '操作失败'}));
+        }
+    };
 
     const checkRepo = async () => {
         setLoading(true);
@@ -242,6 +282,64 @@ function GithubConfigPage() {
                             )}
                         </div>
                     )}
+
+                    <div className="mt-8 space-y-4">
+                        <h3 className="text-lg font-medium dark:text-white">自动更新</h3>
+                        {autoUpdate.loading ? (
+                            <p className="text-sm text-gray-500 dark:text-gray-400">读取中...</p>
+                        ) : autoUpdate.error ? (
+                            <div
+                                className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-400 px-4 py-3 rounded-md">
+                                <p className="text-sm">{autoUpdate.error}</p>
+                            </div>
+                        ) : !autoUpdate.configured ? (
+                            <div
+                                className="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-600 px-4 py-3 rounded-md">
+                                <p className="text-sm text-gray-600 dark:text-gray-300">
+                                    未检测到部署仓库配置（旧版部署）。重跑部署脚本（deploy.mjs）后，即可在这里开关自动更新。
+                                </p>
+                            </div>
+                        ) : (
+                            <div
+                                className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-md px-4 py-4">
+                                <div className="flex justify-between items-center gap-4 flex-wrap">
+                                    <div>
+                                        <p className="text-sm text-gray-800 dark:text-gray-200">
+                                            状态：
+                                            {autoUpdate.enabled
+                                                ? <span className="text-green-600 dark:text-green-400 font-medium">已开启</span>
+                                                : <span className="text-gray-500 dark:text-gray-400">未开启</span>}
+                                        </p>
+                                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-2xl">
+                                            开启后：上游发布新版本时，每 6 小时自动同步到你的部署仓库（{autoUpdate.repo}）
+                                            并触发重新部署（只同步已发布版本）。运行记录可在仓库 Actions 页查看，随时可再关闭。
+                                        </p>
+                                    </div>
+                                    <div className="flex items-center space-x-3 shrink-0">
+                                        <a
+                                            href={`https://github.com/${autoUpdate.repo}/actions/workflows/auto-update.yml`}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-sm text-blue-600 dark:text-blue-400 hover:underline"
+                                        >
+                                            运行记录 ↗
+                                        </a>
+                                        <button
+                                            onClick={toggleAutoUpdate}
+                                            disabled={autoUpdate.busy}
+                                            className={`px-3 py-1.5 rounded-md text-sm text-white disabled:opacity-50 ${
+                                                autoUpdate.enabled
+                                                    ? 'bg-gray-500 hover:bg-gray-600'
+                                                    : 'bg-blue-600 hover:bg-blue-700'
+                                            }`}
+                                        >
+                                            {autoUpdate.busy ? '处理中...' : (autoUpdate.enabled ? '关闭自动更新' : '开启自动更新')}
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
                 </div>
             </div>
         </div>

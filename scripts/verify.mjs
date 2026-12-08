@@ -8,7 +8,7 @@
 //   站点侧  ：GET / 可达；POST /api/verify-key 登录成功；GET /api/swr/regions 区域识别成功
 //             （站点开了 Vercel Authentication 时，verify 用所有者的"自动化绕过"密钥过墙检查）
 //   GitHub 侧：中转仓库存在、工作流文件、SWR Secrets 是否已就位
-import {loadEnv, parseArgs, setProxy, mask, ok, warn, fail, apiFetch, ghGetUser, ghGetRepo, ghGetWorkflowFile, ghGetSecrets, vGetProject, vListDeployments, vEnsureProtectionBypass, vResolveTeam} from './deploy-lib.mjs';
+import {loadEnv, parseArgs, setProxy, mask, ok, warn, fail, apiFetch, ghGetUser, ghGetRepo, ghGetWorkflowFile, ghGetSecrets, vGetProject, vListEnv, vListDeployments, vEnsureProtectionBypass, vResolveTeam} from './deploy-lib.mjs';
 
 loadEnv();
 const args = parseArgs(process.argv.slice(2));
@@ -65,6 +65,17 @@ const project = await check('Vercel 项目', async () => {
         fail(`生产分支是 ${branch}，不是 master —— 上游的更新会静默失效，去 Vercel 控制台 Settings → Git 改成 master`);
     } else if (branch) {
         ok(`生产分支：${branch}`);
+    }
+    // DEPLOY_REPO：站点内"自动更新开关"靠它定位部署仓库（旧版部署没有，重跑 deploy 可补）
+    try {
+        const envKeys = await vListEnv(VERCEL_TOKEN, teamId, p.id);
+        if (envKeys.includes('DEPLOY_REPO')) {
+            ok('DEPLOY_REPO 已设置（站点内自动更新开关可用）');
+        } else {
+            warn('DEPLOY_REPO 环境变量未设置 —— 站点内的自动更新开关不可用，重跑 deploy.mjs 可补上');
+        }
+    } catch (error) {
+        warn(`读取项目环境变量失败：${error.message}`);
     }
     return p;
 });

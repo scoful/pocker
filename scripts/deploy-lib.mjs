@@ -351,6 +351,15 @@ export async function vUpsertEnv(token, teamId, projectId, {key, value}) {
     }
 }
 
+export async function vListEnv(token, teamId, projectId) {
+    const res = await apiFetch(`https://api.vercel.com/v9/projects/${projectId}/env?${vTeam(teamId)}`, {
+        headers: vHeaders(token)
+    });
+    if (!res.ok) throw new Error(`读取项目环境变量失败（HTTP ${res.status}）`);
+    const data = await res.json();
+    return (data.envs || []).map(e => e.key);
+}
+
 // 用已连接的 git 仓库触发一次生产部署
 export async function vDeployFromGit(token, teamId, {project, githubOrg, githubRepo, ref}) {
     const res = await apiFetch(`https://api.vercel.com/v13/deployments?${vTeam(teamId)}`, {

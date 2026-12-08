@@ -308,6 +308,31 @@ const writeWorkflowFile = async ({content, message, repo = TRANSFER_REPO_NAME, w
     return {updated: true, data: await response.json()};
 };
 
+// 删除仓库文件（幂等）：不存在就直接返回成功
+export const deleteWorkflowFile = async (workflowFile = TRANSFER_WORKFLOW_FILE, repo = TRANSFER_REPO_NAME) => {
+    const username = await getUsername();
+    const existing = await checkWorkflowFile(workflowFile, repo);
+    if (!existing.exists) {
+        return {deleted: false};
+    }
+
+    const response = await fetch(`https://api.github.com/repos/${username}/${repo}/contents/${workflowFile}`, {
+        method: 'DELETE',
+        headers: {
+            'Authorization': `Bearer ${GITHUB_TOKEN}`,
+            'Accept': 'application/vnd.github.v3+json',
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({message: 'chore: 移除工作流文件', sha: existing.sha})
+    });
+
+    if (!response.ok) {
+        throw new Error(`删除 ${workflowFile} 失败（HTTP ${response.status}）`);
+    }
+
+    return {deleted: true, data: await response.json()};
+};
+
 // 确保中转工作流存在，并且与当前区域一致。
 // 模板里既不含某一次转存的镜像地址，也不含凭据，因此只有区域变化时才需要重写。
 export const ensureTransferWorkflow = async (region) => {
