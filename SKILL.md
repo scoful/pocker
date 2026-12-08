@@ -1,0 +1,73 @@
+---
+name: deploy-pocker
+description: Deploy the Pocker project (a self-hosted Docker registry UI on Vercel + Huawei Cloud SWR) autonomously. Use when the user asks to deploy, set up, publish, or update a Pocker instance — covers credential collection, preflight checks, GitHub/Vercel provisioning, deployment and post-deploy verification. 用户要求部署/上线/发布/更新 Pocker 站点时使用。
+---
+
+# Pocker 自动部署
+
+目标：让第一次接触本项目的人，在 AI 协助下完成一次完整部署。
+故障排查与参数细节见 [docs/DEPLOY.md](docs/DEPLOY.md)；本文件只保留执行程序。
+
+## 铁律
+
+- 脚本幂等：任何一步失败，修复后重跑同一命令即可，不会留下半成品。
+- 凡是浏览器里办的事（注册账号、创建令牌、GitHub App 授权）只能用户做，AI 负责引导并等待。
+- 未经用户明确要求，绝不 push 到 origin（上游仓库）。
+- 网络直连失败时，先问用户"你本机有代理吗？地址多少？"，再用 `--proxy <地址>` 重跑。
+
+## 流程
+
+### 1. 引导用户备齐凭据（唯一的人工环节）
+
+让用户创建以下凭据并写入 `.env.local`（逐项给出官方链接，见 docs/DEPLOY.md 第一节）：
+
+| 凭据 | 要点 |
+|---|---|
+| `HUAWEICLOUD_AK/SK` | 子用户只授 SWR FullAccess |
+| `GITHUB_TOKEN` | classic，勾 `repo` + `workflow` |
+| `VERCEL_TOKEN` | Scope 团队或 Full Account 均可，建议不过期 |
+| `ACCESS_KEY` | 可留空，deploy.mjs 会生成强随机值 |
+
+`ACCESS_KEY` 之外还有一个浏览器动作：安装 Vercel GitHub App（preflight 会探测并给出链接）。
+
+### 2. 体检
+
+```bash
+pnpm install               # 没有 pnpm 就 npm install
+node scripts/preflight.mjs
+```
+
+验收：输出"全部通过"。任何 ✗ 按提示补齐后重跑。
+
+### 3. 问用户一个决策
+
+站点访问控制（Vercel Authentication）：不开（知道网址即可访问，ACCESS_KEY 把守功能入口）还是开 `all`（访客需 Vercel 登录）？
+
+### 4. 部署
+
+```bash
+node scripts/deploy.mjs --sso none        # 或 all，按用户选择
+```
+
+脚本自动完成：建私有代码仓库 → 推 master → 建 Vercel 项目（环境变量/Git 关联/访问控制）→ 触发部署等 READY → 建中转仓库 `myDockerHub`。
+验收：输出"部署完成"和站点地址。
+
+### 5. 验证
+
+```bash
+node scripts/verify.mjs --url <站点地址> --repo <仓库名>
+```
+
+验收：输出"全部通过，部署可用"。deploy 改过名时 verify 必须带同样的 `--repo/--project`。
+
+### 6. 交付
+
+告诉用户：站点地址、ACCESS_KEY（若为新生成）、以及"首次转存时网站会自动写入中转工作流与 Secrets，无需手动配置"。
+
+## 更新已有部署
+
+```bash
+git fetch origin
+node scripts/deploy.mjs --sso <与首次一致>
+node scripts/verify.mjs
+```

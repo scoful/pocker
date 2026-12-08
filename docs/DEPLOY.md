@@ -1,0 +1,153 @@
+# 部署指南（面向人和 AI）
+
+目标是：**第一次接触本项目的人，把仓库交给 AI，AI 能带着 TA 完成一次完整部署。**
+
+分工原则：凡是能在浏览器里一键办的事（注册、创建令牌、授权），只能由人来做；其余全部由 AI 通过脚本完成。
+
+```
+node scripts/preflight.mjs   # 体检：缺什么会直接告诉你
+node scripts/deploy.mjs --sso none
+node scripts/verify.mjs
+```
+
+三个脚本都是幂等的：重复跑安全，中途失败修好后重跑即可。
+
+## 一、人要做的事（一次性，约 15 分钟）
+
+AI 应把这一节念给用户听，等用户备齐后继续。
+
+| # | 要办什么 | 去哪办 | 注意 |
+|---|---|---|---|
+| 1 | 华为云 AK/SK | [IAM 控制台](https://console.huaweicloud.com/iam/)：建一个用户组，只授予 **SWR FullAccess**；在该组下建子用户，取 AK/SK | 权限多了不安全，少了区域识别会失败 |
+| 2 | GitHub Token（classic） | [github.com/settings/tokens/new](https://github.com/settings/tokens/new)：勾 **repo** 和 **workflow**，有效期选永久 | 只勾 workflow 会导致创建仓库 403；fine-grained token 权限模型不同，建议 classic |
+| 3 | Vercel Token | [vercel.com/account/tokens](https://vercel.com/account/tokens) | API 部署的凭据。Scope 选你的团队（或 Full Account）都行——脚本会自动识别部署目标团队；只有账号下有多个团队时才需要在 `.env.local` 指定 `VERCEL_TEAM_ID` |
+| 4 | 安装 Vercel GitHub App | [github.com/apps/vercel/installations/new](https://github.com/apps/vercel/installations/new) | 它是 Vercel 发布在 GitHub 上的仓库集成（不是手机应用）：装上后 Vercel 才能收到你的 push 并自动部署。**Repository access 选 All repositories**——选了"仅部分仓库"又没把部署仓库加进去时，Vercel 看不到你的仓库，部署会报 `repo_not_found`。已装过则无需重复，preflight 会确认。装不了 GitHub App 的替代方案见"两种部署路径" |
+| 5 | （可选）`ACCESS_KEY` | 交给 AI 生成即可（`openssl rand -hex 32`） | 站点登录密钥；不提供则 deploy.mjs 自动生成并写入 `.env.local` |
+
+备齐后，把以下值交给 AI（写进项目根目录的 `.env.local` 或环境变量）：
+
+```
+GITHUB_TOKEN=ghp_xxx
+VERCEL_TOKEN=xxx
+HUAWEICLOUD_AK=xxx
+HUAWEICLOUD_SK=xxx
+ACCESS_KEY=          # 可留空，由 deploy.mjs 生成
+# VERCEL_TEAM_ID=    # 多团队账号才需要；单团队/个人账号会自动识别
+```
+
+## 二、AI 执行流程
+
+### 第 1 步：安装依赖并体检
+
+```bash
+pnpm install               # 新 clone 的仓库必须先装依赖：preflight 要用 node_modules 里的华为云 SDK
+node scripts/preflight.mjs # 机器上没有 pnpm？npm install 一样可以，脚本只认 node_modules
+```
+
+验收标准：最后输出"全部通过"。任何 ✗ 都按提示补齐后重跑。
+这一步会额外确认 Vercel 账号已连接 GitHub App（没连接会给出安装链接）。
+
+### 第 2 步：确认一个部署决策（唯一需要问用户的）
+
+**站点访问控制（Vercel Authentication）开不开？**
+
+- 不开：知道网址的人都能访问。自用推荐——反正还有 ACCESS_KEY 挡着功能入口。
+- 开 `all`：打开站点要先登录 Vercel 账号（适合"不想让任何人看到"）。
+
+问完后传给脚本：`--sso none`（不开）或 `--sso all`（全开）。
+不传参数且无交互终端时，deploy.mjs 会拒绝执行并提示这一步。
+
+### 第 3 步：部署
+
+```bash
+node scripts/deploy.mjs --sso none
+```
+
+脚本做的事（全部幂等）：
+
+1. 创建你的 GitHub 私有代码仓库（默认名 `pocker`），把上游 `master` 推上去
+2. 创建 Vercel 项目（默认名 `pocker`）：框架 Next.js、写入 4 个环境变量、关联 Git 仓库、按第 2 步的决定设置访问控制
+3. 触发生产部署并等待 READY（通常 2-5 分钟）
+4. 创建中转仓库 `myDockerHub`（私有）；转存工作流与 SWR Secrets 由网站在**首次转存时自动写入**，不需要提前手动配
+
+验收标准：输出"部署完成"和站点地址。
+
+分支约定：**部署远端永远叫 `master`**。脚本默认推 `origin/master`（发布过的代码，不是当前分支）；要部署本地其他提交用 `--ref`。Vercel 生产分支应为 master（verify 会检查）。
+
+### 第 4 步：验证
+
+```bash
+node scripts/verify.mjs --url <第 3 步输出的站点地址>
+```
+
+验收标准：输出"全部通过，部署可用"。
+它实际验证：站点 200、ACCESS_KEY 能登录、区域识别接口可用（等于验证了 AK/SK 在生产环境生效）、中转仓库三件套状态。
+**第 2 步开了访问控制也不影响自动验证**：verify 会以项目所有者身份生成 Vercel 的"自动化绕过"密钥（Protection Bypass for Automation，官方给 CI/E2E 用的机制），带上它照常过墙检查；只有生成失败时才转人工。
+
+### 第 5 步（人）：登录使用
+
+打开站点 → 输入 ACCESS_KEY → 完成。之后所有功能（创建命名空间、镜像转存等）都在站点内完成。
+
+## 三、命名与冲突
+
+| 资源 | 默认名 | 改名方式 | 已存在时 |
+|---|---|---|---|
+| GitHub 代码仓库 | `pocker` | `--repo <名>` | 复用：把上游 master 推到它的 master 分支（分叉会拒绝，`--force` 才覆盖） |
+| Vercel 项目 | `pocker` | `--project <名>` | 复用：改写它的 4 个环境变量与访问控制（其他变量不动）；Git 关联对不上会拒绝 |
+| GitHub 中转仓库 | `myDockerHub` | ❌ 不可改 | 复用：工作流与 SWR Secrets 由网站在首次转存时自动刷新（自愈） |
+
+`myDockerHub` 与站内逻辑（`src/utils/github.js` 的 `TRANSFER_REPO_NAME`）是同一个常量语义，两边必须一致，所以不提供改名。
+Vercel 分配的站点域名（`<项目名>.vercel.app`，被占用时会自动加后缀）不需要你操心，verify 会输出真实地址。
+
+## 四、网络与代理（AI 必读）
+
+部署脚本的既定策略：**直连优先，失败才走代理**（有些人的代理没开，走了反而失败）。
+
+- 代理地址**因人而异**，脚本绝不写死。网络不通时，AI 应先问用户："你本机有代理吗？地址是多少？"（Clash 常见 `http://127.0.0.1:7890`，V2Ray 常见 `10809` 端口），然后用 `--proxy <地址>` 传入，或让用户写进环境变量 `HTTPS_PROXY`
+- 不同网络出口访问 Vercel API 可能拿到不同新鲜度的数据（边缘缓存）：探测类接口已带重试，空结果不作数；有疑问就隔几分钟再验一次
+
+## 五、常用参数
+
+| 参数 | 用在哪 | 说明 |
+|---|---|---|
+| `--sso none/all/preview/prod_deployment_urls_and_all_previews/all_except_custom_domains` | deploy | 访问控制；`none` = 不开启 |
+| `--repo <名字>` / `--project <名字>` | deploy/verify | 代码仓库 / Vercel 项目名（默认都是 pocker）。**deploy 改过名，verify 要传同样的参数**，否则 verify 找不到项目 |
+| `--ref <引用>` | deploy | 部署哪个提交，默认 `origin/master`（发布过的代码）；`--ref HEAD` 部署本地当前分支 |
+| `--proxy <地址>` | 全部 | 网络直连失败时的代理地址（地址问用户要） |
+| `--skip-transfer` | deploy | 不创建中转仓库 |
+| `--force` | deploy | 远端 master 与本地分叉时强制覆盖（会丢掉远端独有提交，慎用） |
+| `--dry-run` | deploy | 只打印计划不执行 |
+| `--url <地址>` | verify | 手动指定站点地址（默认自动取最新生产部署） |
+
+## 六、已有部署怎么更新
+
+```bash
+git fetch origin
+node scripts/deploy.mjs --sso <与首次一致>
+node scripts/verify.mjs
+```
+
+deploy.mjs 幂等：仓库已存在就重新推送 master，项目已存在就只对齐环境变量和访问控制，然后触发新部署。
+
+## 七、两种部署路径（为什么需要装 Vercel GitHub App）
+
+- **Git 联动（本指南默认）**：Vercel 项目关联 GitHub 仓库，push 到 master 自动部署。要求 Vercel GitHub App 已安装——这是唯一无法用 API 代办的浏览器操作，preflight 会探测并给出安装链接。
+- **纯 API 上传（备选）**：`POST /v13/deployments` 直接上传文件部署，完全不依赖 GitHub App。但更新不再由 push 自动触发，需要另行设计触发机制。当前脚本未实现此路径；如果用户装不了 GitHub App，先按人工方式在 Vercel 控制台导入仓库。
+
+## 八、故障排查
+
+| 症状 | 原因与处理 |
+|---|---|
+| 创建仓库 403 | GitHub token 缺 `repo` 权限，重新生成并勾选 |
+| 写工作流文件 403 | 缺 `workflow` 权限，重新生成并勾选 |
+| 创建 Vercel 项目报 `repo_not_found` | Vercel 侧没拿到你仓库的授权：打开 github.com/settings/installations → Vercel → Configure，把 Repository access 改成 All repositories 并 Save（若页面出现"Review request"权限更新提示，一并批准），然后重跑 deploy |
+| 直连超时 / 网络错误 | 问用户是否有代理及地址，用 `--proxy <地址>` 重跑（详见"网络与代理"） |
+| 打开站点跳到 Vercel 登录页 | 部署时开了 `--sso`；用 Vercel 账号登录即可，或重新 deploy 时选不开启 |
+| verify 报登录失败 | Vercel 上的 ACCESS_KEY 和本地不一致（改过环境变量必须重新部署） |
+| verify 报区域识别失败 | 华为云子用户权限不是 SWR FullAccess，或 AK/SK 写错；对照第一节第 1 条 |
+| 部署分支不对 / 更新不生效 | Vercel 的 Production Branch 不是 master，Settings → Git 改回 master |
+| 转存镜像失败 | 先看网站《构建日志》里的工作流输出；多数是源镜像地址写错或目标仓库不存在（先在网站里创建镜像仓库） |
+
+## 九、自动更新
+
+站内"GitHub 配置 → 配置自动更新"可开启自动同步：上游发布新版本后，定时同步到你的部署仓库并自动触发部署。

@@ -1,0 +1,294 @@
+// 一条命令完成部署（幂等，重复跑安全）：
+//   1. 确保用户的私有代码仓库存在，并把上游 master 推上去
+//   2. 确保远端 master = master（分支从这里固定，历史乱象不管）
+//   3. 确保 Vercel 项目存在：框架/环境变量/Git 关联/访问控制一次到位
+//   4. 触发生产部署并等到 READY
+//   5. 确保中转仓库 myDockerHub 存在（工作流与 Secrets 由网站在首次转存时自动补齐）
+//
+// 用法：
+//   node scripts/deploy.mjs --sso none                # 关闭 Vercel 认证墙（自用推荐）
+//   node scripts/deploy.mjs --sso all                 # 所有部署都要 Vercel 登录
+//   node scripts/deploy.mjs --dry-run                 # 只检查和打印计划，不做任何变更
+// 可选：--repo <代码仓库名>（默认 pocker）  --project <Vercel 项目名>（默认 pocker）
+//       --ref <git 引用>（部署哪个提交，默认 origin/master；--ref HEAD 部署当前分支）
+//       --proxy <代理地址>（网络直连失败时用，地址问用户要）
+//       --skip-transfer（不建中转仓库）  --force（推送分叉时强制覆盖远端 master）
+//
+// ssoProtection 在部署过程中由 AI 向用户确认后传入：站点要不要"仅 Vercel 登录可见"。
+import {spawnSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
+import readline from 'node:readline/promises';
+import {stdin as input, stdout as output} from 'node:process';
+import path from 'node:path';
+import {
+    loadEnv, parseArgs, setProxy, ensureEnvLocal, repoRoot, ok, warn, fail, mask,
+    ghGetUser, ghGetRepo, ghCreateRepo,
+    vGetUser, vResolveTeam, vGetProject, vCreateProject, vPatchProject, vUpsertEnv,
+    vDeployFromGit, vWaitDeployment, normalizeSso, SSO_DEPLOYMENT_TYPES
+} from './deploy-lib.mjs';
+
+loadEnv();
+const args = parseArgs(process.argv.slice(2));
+// 代理地址因人而异：网络不通时 AI 应问用户，用 --proxy <url> 传入
+if (args.proxy) setProxy(String(args.proxy));
+const DRY = Boolean(args['dry-run']);
+const FORCE = Boolean(args.force);
+const SKIP_TRANSFER = Boolean(args['skip-transfer']);
+
+const GITHUB_REPO = String(args.repo || 'pocker');
+const VERCEL_PROJECT = String(args.project || GITHUB_REPO);
+const BRANCH = 'master'; // 分支在此固定：无论上游/历史怎么乱，部署永远跟 master 走
+
+const step = (msg) => console.log(`\n==> ${msg}`);
+const runGit = (gitArgs) => {
+    const result = spawnSync('git', gitArgs, {cwd: repoRoot, encoding: 'utf8'});
+    if (result.status !== 0) {
+        const message = [result.stdout, result.stderr].filter(Boolean).join('\n').trim();
+        throw new Error(`git ${gitArgs.join(' ')} 失败\n${message}`);
+    }
+    return (result.stdout || '').trim();
+};
+
+// ---------- 0. 前置检查 ----------
+
+const GITHUB_TOKEN = process.env.GITHUB_TOKEN;
+const VERCEL_TOKEN = process.env.VERCEL_TOKEN;
+const VERCEL_TEAM_ID = process.env.VERCEL_TEAM_ID;
+if (!GITHUB_TOKEN) fail('GITHUB_TOKEN 未设置（先跑 node scripts/preflight.mjs 看缺什么）');
+if (!VERCEL_TOKEN) fail('VERCEL_TOKEN 未设置（https://vercel.com/account/tokens 创建，写进 .env.local）');
+if (process.exitCode) process.exit(process.exitCode);
+
+const gh = await ghGetUser(GITHUB_TOKEN).catch(error => fail(error.message));
+const vc = await vGetUser(VERCEL_TOKEN).catch(error => fail(error.message));
+if (process.exitCode) process.exit(process.exitCode);
+console.log(`GitHub 账号 ${gh.login} / Vercel 账号 ${vc.username || vc.uid}`);
+
+// 团队自动解析：VERCEL_TEAM_ID 没给时，账号下只有一个团队就自动用它
+let teamId;
+try {
+    const team = await vResolveTeam(VERCEL_TOKEN, VERCEL_TEAM_ID);
+    teamId = team.teamId;
+    if (team.autoDetected) console.log(`部署目标团队（自动识别）：${team.teamName}`);
+    else if (!teamId) console.log('账号下没有团队，部署到个人空间');
+} catch (error) {
+    fail(error.message);
+    process.exit(1);
+}
+
+// ---------- 1. 访问控制：由 AI 向用户确认 ----------
+
+let ssoChoice = args.sso;
+if (ssoChoice === undefined || ssoChoice === true) {
+    if (input.isTTY) {
+        const rl = readline.createInterface({input, output});
+        console.log('\n部署完成后，站点访问控制（Vercel Authentication）怎么设？');
+        console.log('  1. 不开启 —— 知道网址的人都能访问（自用推荐，配合强 ACCESS_KEY）');
+        console.log('  2. all —— 所有部署都要 Vercel 登录才能访问');
+        console.log('  3. preview —— 只有预览部署要求登录');
+        console.log(`  4. ${SSO_DEPLOYMENT_TYPES[2]}`);
+        console.log(`  5. ${SSO_DEPLOYMENT_TYPES[3]}`);
+        const answer = await rl.question('请选择 [1-5，默认 1]: ');
+        rl.close();
+        const map = {'1': 'none', '2': 'all', '3': 'preview', '4': SSO_DEPLOYMENT_TYPES[2], '5': SSO_DEPLOYMENT_TYPES[3]};        ssoChoice = map[answer.trim()] || 'none';
+    } else {
+        fail('没有交互终端，也没有 --sso 参数。AI 应先向用户确认"站点是否仅 Vercel 登录可见"，然后传 --sso none 或 --sso all');
+        process.exit(process.exitCode);
+    }
+}
+const sso = normalizeSso(ssoChoice);
+console.log(`访问控制：${sso ? sso.deploymentType : '不开启（公开访问）'}`);
+
+// ---------- 2. ACCESS_KEY ----------
+
+let accessKey = process.env.ACCESS_KEY;
+let generatedKey = false;
+if (!accessKey) {
+    accessKey = randomBytes(32).toString('hex');
+    generatedKey = true;
+    if (!DRY) ensureEnvLocal('ACCESS_KEY', accessKey);
+    console.log(`已生成站点登录密钥并写入 .env.local：${accessKey}`);
+    console.log('（请保存好，登录网站时用）');
+} else {
+    console.log(`站点登录密钥：使用 .env.local 现有值（${mask(accessKey)}）`);
+}
+
+const envVars = [
+    {key: 'ACCESS_KEY', value: accessKey},
+    {key: 'GITHUB_TOKEN', value: GITHUB_TOKEN},
+    {key: 'HUAWEICLOUD_AK', value: process.env.HUAWEICLOUD_AK || ''},
+    {key: 'HUAWEICLOUD_SK', value: process.env.HUAWEICLOUD_SK || ''}
+];
+const missingCloud = envVars.filter(item => !item.value);
+if (missingCloud.length) {
+    fail(`缺少 ${missingCloud.map(item => item.key).join(' / ')}，Vercel 项目建不起来。先跑 preflight.mjs`);
+    process.exit(1);
+}
+
+// 防呆（放在 dry-run 之前，让预演也能看到）：目标仓库正好是本仓库的 origin
+// （比如作者拿上游账号自己测试）。这时"复用"逻辑会认领上游本身——推送是 no-op，
+// 但 Vercel 会去关联公开上游，部署出来的就不是"私有拷贝"了。名字冲突用 --repo 换一个
+const originUrl = (() => {
+    try { return runGit(['remote', 'get-url', 'origin']); } catch { return ''; }
+})();
+const originParts = originUrl.match(/[:\/]([^\/:]+)\/([^\/]+?)(?:\.git)?\/?$/i);
+if (originParts
+    && originParts[1].toLowerCase() === gh.login.toLowerCase()
+    && originParts[2].replace(/\.git$/i, '').toLowerCase() === GITHUB_REPO.toLowerCase()) {
+    warn(`目标仓库 ${gh.login}/${GITHUB_REPO} 就是本仓库的 origin（上游本身）。`
+        + '继续的话 Vercel 会直接关联公开上游来部署，而不是私有拷贝。'
+        + `想避免请加 --repo <别的名字>（同账号下仓库名不分公私，"${GITHUB_REPO}" 已被占用）`);
+}
+
+if (DRY) {
+    console.log('\n[dry-run] 计划如下，未做任何变更：');
+    console.log(`  1. 确保 GitHub 私有仓库 ${gh.login}/${GITHUB_REPO}，推送 origin/master → master`);
+    console.log(`  2. 确保 Vercel 项目 ${VERCEL_PROJECT}（framework=nextjs，git=${gh.login}/${GITHUB_REPO}，sso=${sso ? sso.deploymentType : '无'}，环境变量 4 个）`);
+    console.log('  3. 触发生产部署并等待 READY');
+    console.log('  4. 确保 GitHub 私有仓库 myDockerHub（中转仓库，工作流由网站首次转存时自动写）');
+    process.exit(0);
+}
+
+// ---------- 3. GitHub 代码仓库 ----------
+
+step(`确保代码仓库 ${gh.login}/${GITHUB_REPO}`);
+let repo = await ghGetRepo(GITHUB_TOKEN, gh.login, GITHUB_REPO);
+if (!repo) {
+    console.log(`  仓库不存在，创建私有仓库 ${GITHUB_REPO} ...`);
+    repo = await ghCreateRepo(GITHUB_TOKEN, {name: GITHUB_REPO, autoInit: false});
+    ok(`已创建：${repo.html_url}`);
+} else {
+    ok(`仓库已存在：${repo.html_url}${repo.private ? '（私有）' : '（注意：是公开的！中转仓库必须私有，代码仓库公开不影响安全）'}`);
+    warn(`将复用它：把本地 origin/${BRANCH} 推到该仓库的 ${BRANCH} 分支。如果里面的内容和上游分叉，推送会被拒绝（确认覆盖加 --force）`);
+}
+
+// 推送哪个提交：默认 origin/master（发布过的代码）；--ref 可指定任意本地引用
+// （如 --ref HEAD 部署当前工作分支）。远端分支永远固定为 master。
+// 本地不一定在 master 上（AI 可能在特性分支），所以默认不推 HEAD。
+const sourceInput = String(args.ref || `origin/${BRANCH}`);
+let sourceRef;
+try {
+    sourceRef = runGit(['rev-parse', '--verify', sourceInput]);
+} catch {
+    try {
+        await new Promise((resolve, reject) => {
+            const child = spawnSync('git', ['fetch', 'origin'], {cwd: repoRoot, encoding: 'utf8'});
+            if (child.status === 0) resolve(); else reject(new Error(child.stderr));
+        });
+        sourceRef = runGit(['rev-parse', '--verify', sourceInput]);
+    } catch (error) {
+        fail(`本地找不到引用 ${sourceInput}（${error.message.split('\n')[0]}）。先 git fetch origin 或用 --ref 指定要部署的提交`);
+        process.exit(1);
+    }
+}
+
+step(`推送 ${sourceRef.slice(0, 7)} → ${gh.login}/${GITHUB_REPO} 的 ${BRANCH} 分支`);
+const pushUrl = `https://x-access-token:${encodeURIComponent(GITHUB_TOKEN)}@github.com/${gh.login}/${GITHUB_REPO}.git`;
+const pushArgs = ['push', pushUrl, `${sourceRef}:refs/heads/${BRANCH}`];
+if (FORCE) pushArgs.push('--force');
+const pushed = spawnSync('git', pushArgs, {cwd: repoRoot, encoding: 'utf8'});
+if (pushed.status !== 0) {
+    const message = [pushed.stdout, pushed.stderr].filter(Boolean).join('\n');
+    if (!FORCE && /non-fast-forward|fetch first/i.test(message)) {
+        fail(`远端 ${BRANCH} 与本地 origin/${BRANCH} 分叉了。确认要覆盖远端历史的话加 --force 重跑；否则先在 Vercel/GitHub 上处理旧仓库`);
+    } else {
+        fail(`推送失败：\n${message}`);
+    }
+    process.exit(1);
+}
+ok(`已推送（远端 ${BRANCH} = ${sourceRef.slice(0, 7)}），默认分支即 ${BRANCH}`);
+
+// ---------- 4. Vercel 项目 ----------
+
+step(`确保 Vercel 项目 ${VERCEL_PROJECT}`);
+let project = await vGetProject(VERCEL_TOKEN, VERCEL_PROJECT, teamId);
+if (!project) {
+    console.log('  项目不存在，创建中（框架/环境变量/Git 关联/访问控制一次到位）...');
+    project = await vCreateProject(VERCEL_TOKEN, teamId, {
+        name: VERCEL_PROJECT,
+        githubOrg: gh.login,
+        githubRepo: GITHUB_REPO,
+        sso,
+        envVars
+    });
+    // 重新读一次：创建响应里不一定带 link（含 productionBranch），要拿它核对生产分支
+    project = await vGetProject(VERCEL_TOKEN, VERCEL_PROJECT, teamId);
+    ok(`已创建项目 ${project.name}`);
+} else {
+    ok(`项目已存在（id=${project.id}）`);
+    // 已存在的项目只能"对齐"，不能在 API 里补建 Git 关联（PATCH 不支持 gitRepository）
+    const link = project.link || {};
+    const linkedOk = (link.org || '').toLowerCase() === gh.login.toLowerCase() && link.repo === GITHUB_REPO && link.type === 'github';
+    if (!linkedOk) {
+        fail(`项目已存在但没有关联到 ${gh.login}/${GITHUB_REPO}（当前 link=${JSON.stringify(link.org ? link.org + '/' + link.repo : '无')}）。`
+            + '请到 Vercel 控制台 Project Settings → Git 手动关联，或删除该项目让脚本重建');
+        process.exit(1);
+    }
+    // 对齐访问控制与环境变量（upsert 不会动别的变量）
+    warn('将复用它：改写它的 4 个环境变量（ACCESS_KEY / GITHUB_TOKEN / HUAWEICLOUD_AK / HUAWEICLOUD_SK，其他变量不动）并重设访问控制');
+    await vPatchProject(VERCEL_TOKEN, teamId, VERCEL_PROJECT, {ssoProtection: sso});
+    for (const item of envVars) {
+        await vUpsertEnv(VERCEL_TOKEN, teamId, project.id, item);
+    }
+    ok('访问控制与环境变量已对齐（环境变量改动需要新部署才生效，下面会触发）');
+}
+
+const productionBranch = (project.link || {}).productionBranch;
+if (productionBranch && productionBranch !== BRANCH) {
+    warn(`Vercel 生产分支是 ${productionBranch}，不是 ${BRANCH}！这会导致更新静默失效。`
+        + '请在 Vercel 控制台 Project Settings → Git → Production Branch 改成 master');
+}
+
+// ---------- 5. 触发部署并等待 ----------
+
+step('触发生产部署');
+const deployment = await vDeployFromGit(VERCEL_TOKEN, teamId, {
+    project: VERCEL_PROJECT,
+    githubOrg: gh.login,
+    githubRepo: GITHUB_REPO,
+    ref: BRANCH
+});
+ok(`部署已排队：${deployment.url || deployment.id}`);
+
+step('等待部署完成（通常 2-5 分钟）');
+let lastState = '';
+const ready = await vWaitDeployment(VERCEL_TOKEN, teamId, deployment.id, {
+    onTick: (state) => {
+        if (state !== lastState) {
+            console.log(`  状态：${state}`);
+            lastState = state;
+        }
+    }
+});
+const siteUrl = (ready.alias && ready.alias[0]) || ready.url;
+ok(`部署成功：${ready.url}`);
+if (ready.alias && ready.alias.length) ok(`访问地址：${ready.alias.slice(0, 3).join(' / ')}`);
+
+// ---------- 6. 中转仓库 ----------
+
+if (!SKIP_TRANSFER) {
+    step('确保中转仓库 myDockerHub');
+    const transfer = await ghGetRepo(GITHUB_TOKEN, gh.login, 'myDockerHub');
+    if (!transfer) {
+        // auto_init：先有个初始提交，网站才能往里写工作流文件和 Actions Secrets
+        await ghCreateRepo(GITHUB_TOKEN, {name: 'myDockerHub', autoInit: true});
+        ok('已创建（私有）。转存工作流与 SWR Secrets 会在网站首次转存时自动写入');
+    } else {
+        ok('中转仓库已存在');
+        if (!transfer.private) {
+            warn('中转仓库是公开的！里面虽然不含明文凭据，但仍应改回私有：仓库 Settings → Danger Zone');
+        }
+    }
+}
+
+// ---------- 7. 收尾 ----------
+
+console.log('\n========== 部署完成 ==========');
+console.log(`站点地址：${siteUrl}`);
+console.log(`登录密钥：${generatedKey ? accessKey + '（刚生成，已写入 .env.local）' : '使用你 .env.local 里的 ACCESS_KEY'}`);
+if (sso) {
+    console.log('访问控制已开启：普通访客要 Vercel 登录才能看到站点。verify.mjs 会生成"自动化绕过"密钥照常自动验证');
+}
+console.log('下一步：');
+console.log(`  1. node scripts/verify.mjs --url ${siteUrl}`);
+console.log('  2. 打开站点 → 输入 ACCESS_KEY 登录 → GitHub配置 页创建中转仓库工作流 → 首次转存');
+console.log(`  3. 自动更新：站内"GitHub 配置 → 配置自动更新"可开启`);

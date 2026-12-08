@@ -20,8 +20,8 @@
 
 ### 部署
 
-本项目支持通过 Vercel
-一键部署，部署过程中需要配置环境变量，请看下一步简化版本或[详细图文步骤在线文档](https://pocker-doc.vercel.app/)
+**方式一：交给 AI 自动部署（推荐）** — 想让 AI 帮你完成部署？先把仓库拉到本地，然后直接跟 AI 说：**帮我部署这个项目**。
+**方式二：手动 Vercel 一键部署** — 点击下方按钮在浏览器里完成，环境变量说明见下一步简化版本或[详细图文步骤在线文档](https://pocker-doc.vercel.app/)
 
 [![](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fscoful%2Fpocker&env=ACCESS_KEY,GITHUB_TOKEN,HUAWEICLOUD_AK,HUAWEICLOUD_SK&envDescription=%E4%B8%8A%E9%9D%A2%E7%9A%84%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F%E8%8E%B7%E5%8F%96%E6%96%B9%E6%B3%95%E8%AF%B7%E7%9C%8B%E2%86%92&envLink=https%3A%2F%2Fpocker-doc.vercel.app%2FquickStart%2FstepTwo&project-name=pocker&repository-name=pocker)
 
@@ -63,6 +63,7 @@
 ## 主要功能
 
 - 🔐 密钥验证登录
+- 🤖 AI 自动部署：preflight 体检 / 一条命令部署 / 端到端验收，全流程幂等可重跑（入口见根目录 [SKILL.md](SKILL.md)）
 - 🌍 区域自动识别：读取账号下已启用的区域并按已有镜像的组织数量排序，无需自己查区域代码
 - 📦 镜像仓库管理
     - 创建/删除镜像仓库

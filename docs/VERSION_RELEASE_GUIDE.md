@@ -8,6 +8,8 @@
 
 ## 🚀 作者发布新版本流程
 
+> 以下步骤可用 `scripts/release.mjs`（或 `scripts/release.bat`）一键完成：自动改双版本号、提交、打 tag、推送，支持 dry-run 预检。
+
 ### 1. 版本号更新
 作者需要同时更新两个文件中的版本号：
 
