@@ -148,10 +148,51 @@ async function main() {
     fail('无法识别当前分支');
   }
 
+  // 发布必须在 master：tag 要指向 master 上的提交，自动更新（对比上游 master 的 version.js）
+  // 和 Vercel 生产部署都只认 master，在别的分支上发布等于白发
+  if (currentBranch !== 'master') {
+    fail(`当前分支是 ${currentBranch}。发布必须在 master 上进行（tag 指向的提交要进入 master，自动更新和 Vercel 生产部署才生效）。请先合并到 master 再发布`);
+  }
+
+  const dirtyLines = runGit(['status', '--porcelain']).split(/\r?\n/).filter(Boolean);
+  const dirtyOthers = dirtyLines.filter((line) => !releaseTrackedFiles.includes(line.slice(3).trim()));
+  if (dirtyOthers.length > 0) {
+    logStep(`工作区还有 ${dirtyOthers.length} 个与发布无关的未提交改动（不影响发布，本次只发布已提交内容）`);
+  }
+
+  logStep('同步远端并检查分叉');
+  runGit(['fetch', 'origin']);
+  const localHead = runGit(['rev-parse', 'HEAD']);
+  const remoteHead = (() => {
+    try {
+      return runGit(['rev-parse', '--verify', `origin/${currentBranch}`]);
+    } catch {
+      return '';
+    }
+  })();
+  if (remoteHead && remoteHead !== localHead) {
+    const behindCount = runGit(['rev-list', '--count', `HEAD..${remoteHead}`]);
+    if (behindCount !== '0') {
+      fail(`本地落后 origin/${currentBranch} ${behindCount} 个提交，先 git pull --rebase 再发布`);
+    }
+    const aheadCount = runGit(['rev-list', '--count', `${remoteHead}..HEAD`]);
+    if (aheadCount === '0') {
+      fail(`本地没有领先 origin/${currentBranch} 的提交，没有可发布的内容`);
+    }
+    logStep(`本地领先 ${aheadCount} 个提交，将随本次发布一起推送`);
+  }
+
   logStep('检查 tag 是否已存在');
   const existingTag = runGit(['tag', '-l', version]);
+  let tagNeedsPush = false;
   if (existingTag) {
-    fail(`Tag ${version} 已存在，请更换版本号`);
+    // 本地有、远端没有 = 上次发布在推送 tag 之前中断，复用它继续；两边都有 = 已发布过
+    const remoteTag = runGit(['ls-remote', '--tags', 'origin', `refs/tags/${version}`]);
+    if (remoteTag.trim()) {
+      fail(`tag ${version} 已存在于远端（已发布过），请更换版本号`);
+    }
+    tagNeedsPush = true;
+    logStep(`本地已有 tag ${version}（上次发布中断的残留），稍后将只推送它`);
   }
 
   logStep('读取当前版本文件');
@@ -159,8 +200,8 @@ async function main() {
   const releaseFileWorktreeChanges = runGit(['diff', '--name-only', '--', versionConfigRelativePath, packageJsonRelativePath]);
 
   if (latestVersionState.currentAppVersion === version && latestVersionState.currentPackageVersion === packageVersion) {
-    if (stagedFiles.length > 0 || releaseFileWorktreeChanges) {
-      logStep('版本文件已是目标版本，继续执行后续提交流程');
+    if (stagedFiles.length > 0 || releaseFileWorktreeChanges || tagNeedsPush) {
+      logStep('版本文件已是目标版本，继续执行后续流程');
     } else {
       fail(`当前版本已经是 ${version}，无需重复发布`);
     }
@@ -192,9 +233,9 @@ async function main() {
 
   if (dryRun) {
     logStep(`dry-run：将会执行 git add -- ${versionConfigRelativePath} ${packageJsonRelativePath}`);
-    logStep(`dry-run：将会执行 git commit -m "${commitMessage}"`);
-    logStep(`dry-run：将会执行 git tag ${version}`);
+    logStep(`dry-run：将会执行 git commit -m "${commitMessage}"（提交已存在时跳过）`);
     logStep(`dry-run：将会执行 git push origin ${currentBranch}`);
+    logStep(`dry-run：将会执行 git tag ${version}（已存在时复用）`);
     logStep(`dry-run：将会执行 git push origin ${version}`);
     console.log(`[release] dry-run 完成：${version}`);
     return;
@@ -204,13 +245,25 @@ async function main() {
   runGit(['add', '--', versionConfigRelativePath, packageJsonRelativePath]);
 
   logStep('创建发布提交');
-  runGit(['commit', '-m', commitMessage]);
+  // 上次发布可能已经把这个提交建好了（在推送阶段中断），这时跳过而不是报错
+  const commit = spawnSync('git', ['commit', '-m', commitMessage], {cwd: repoRoot, encoding: 'utf8'});
+  const commitOutput = [commit.stdout, commit.stderr].filter(Boolean).join('\n').trim();
+  if (commit.status !== 0) {
+    if (/nothing to commit/i.test(commitOutput)) {
+      logStep('发布提交已存在，跳过');
+    } else {
+      fail(`git commit 失败：\n${commitOutput}`);
+    }
+  }
 
-  logStep(`创建 tag ${version}`);
-  runGit(['tag', version]);
-
+  // 推送分支放在 tag 之前：push 失败时本地还没有 tag，重跑不会留下残留
   logStep(`推送分支 ${currentBranch}`);
   runGit(['push', 'origin', currentBranch]);
+
+  logStep(`创建 tag ${version}`);
+  if (!existingTag) {
+    runGit(['tag', version]);
+  }
 
   logStep(`推送 tag ${version}`);
   runGit(['push', 'origin', version]);
