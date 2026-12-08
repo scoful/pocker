@@ -148,6 +148,13 @@ deploy.mjs 幂等：仓库已存在就重新推送 master，项目已存在就�
 | 部署分支不对 / 更新不生效 | Vercel 的 Production Branch 不是 master，Settings → Git 改回 master |
 | 转存镜像失败 | 先看网站《构建日志》里的工作流输出；多数是源镜像地址写错或目标仓库不存在（先在网站里创建镜像仓库） |
 
-## 九、自动更新
+## 九、自动更新（opt-in）
 
-站内"GitHub 配置 → 配置自动更新"可开启自动同步：上游发布新版本后，定时同步到你的部署仓库并自动触发部署。
+deploy.mjs 会询问是否开启（`--auto-update on|off`）。开启后写入 `.github/workflows/auto-update.yml` 到你的部署仓库：
+
+- 每 6 小时对比上游 `version.js`，**只有上游发布新版本才动作**——未发布的 master 提交不会波及你的站点
+- 镜像式同步到上游 master 并 force push → Vercel 自动重新部署
+- 工作流文件本身也随上游更新（自愈）；运行记录在部署仓库的 Actions 页，随时禁用
+- 在上游仓库自身上永不运行（自检）
+
+老用户注意：此前通过站内"GitHub 配置"页配置的旧版工作流仍可工作，但不再进化；重跑 deploy.mjs 选择开启即可切换到新版。

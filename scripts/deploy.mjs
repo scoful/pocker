@@ -8,21 +8,24 @@
 // 用法：
 //   node scripts/deploy.mjs --sso none                # 关闭 Vercel 认证墙（自用推荐）
 //   node scripts/deploy.mjs --sso all                 # 所有部署都要 Vercel 登录
+//   node scripts/deploy.mjs --auto-update on          # 开启自动更新（上游发版每 6 小时自动同步）
 //   node scripts/deploy.mjs --dry-run                 # 只检查和打印计划，不做任何变更
 // 可选：--repo <代码仓库名>（默认 pocker）  --project <Vercel 项目名>（默认 pocker）
 //       --ref <git 引用>（部署哪个提交，默认 origin/master；--ref HEAD 部署当前分支）
 //       --proxy <代理地址>（网络直连失败时用，地址问用户要）
+//       --auto-update on|off（自动更新；不传则交互询问，非交互默认不开启）
 //       --skip-transfer（不建中转仓库）  --force（推送分叉时强制覆盖远端 master）
 //
 // ssoProtection 在部署过程中由 AI 向用户确认后传入：站点要不要"仅 Vercel 登录可见"。
 import {spawnSync} from 'node:child_process';
 import {randomBytes} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import readline from 'node:readline/promises';
 import {stdin as input, stdout as output} from 'node:process';
 import path from 'node:path';
 import {
     loadEnv, parseArgs, setProxy, ensureEnvLocal, repoRoot, ok, warn, fail, mask,
-    ghGetUser, ghGetRepo, ghCreateRepo,
+    ghGetUser, ghGetRepo, ghCreateRepo, ghPutFile, ghDeleteFile,
     vGetUser, vResolveTeam, vGetProject, vCreateProject, vPatchProject, vUpsertEnv,
     vDeployFromGit, vWaitDeployment, normalizeSso, SSO_DEPLOYMENT_TYPES
 } from './deploy-lib.mjs';
@@ -98,6 +101,30 @@ if (ssoChoice === undefined || ssoChoice === true) {
 const sso = normalizeSso(ssoChoice);
 console.log(`访问控制：${sso ? sso.deploymentType : '不开启（公开访问）'}`);
 
+// ---------- 1b. 自动更新：同样由用户决定（opt-in，绝不静默开启） ----------
+
+let autoUpdateChoice = args['auto-update'];
+if (autoUpdateChoice === undefined || autoUpdateChoice === true) {
+    if (input.isTTY) {
+        const rl = readline.createInterface({input, output});
+        console.log('\n要不要开启自动更新？');
+        console.log('  1. 开启 —— 上游发布新版本后，每 6 小时自动同步到你的站点（工作流可在仓库里禁用）');
+        console.log('  2. 不开启 —— 以后想更新时重跑本脚本即可');
+        const answer = await rl.question('请选择 [1-2，默认 2]: ');
+        rl.close();
+        autoUpdateChoice = answer.trim() === '1' ? 'on' : 'off';
+    } else {
+        // 非交互（AI 调用）：AI 应先向用户确认；没确认就按不开启处理（安全侧默认）
+        autoUpdateChoice = 'off';
+        console.log('未指定 --auto-update，自动更新不开启（需要时重跑 deploy 加 --auto-update on）');
+    }
+} else if (autoUpdateChoice !== 'on' && autoUpdateChoice !== 'off') {
+    fail(`--auto-update 取值不合法：${autoUpdateChoice}。可用：on / off`);
+    process.exit(1);
+}
+const autoUpdateEnabled = autoUpdateChoice === 'on';
+console.log(`自动更新：${autoUpdateEnabled ? '开启（上游发版后每 6 小时自动同步）' : '不开启'}`);
+
 // ---------- 2. ACCESS_KEY ----------
 
 let accessKey = process.env.ACCESS_KEY;
@@ -145,6 +172,7 @@ if (DRY) {
     console.log(`  2. 确保 Vercel 项目 ${VERCEL_PROJECT}（framework=nextjs，git=${gh.login}/${GITHUB_REPO}，sso=${sso ? sso.deploymentType : '无'}，环境变量 4 个）`);
     console.log('  3. 触发生产部署并等待 READY');
     console.log('  4. 确保 GitHub 私有仓库 myDockerHub（中转仓库，工作流由网站首次转存时自动写）');
+    console.log(`  5. 自动更新工作流：${autoUpdateEnabled ? '写入用户仓库（上游发版每 6 小时自动同步）' : '移除仓库里的自动更新工作流（若存在），确保处于关闭状态'}`);
     process.exit(0);
 }
 
@@ -280,7 +308,25 @@ if (!SKIP_TRANSFER) {
     }
 }
 
-// ---------- 7. 收尾 ----------
+// ---------- 7. 自动更新工作流（opt-in） ----------
+
+if (autoUpdateEnabled) {
+    step('配置自动更新工作流');
+    const workflowContent = readFileSync(path.join(repoRoot, '.github/workflows/auto-update.yml'), 'utf8');
+    const result = await ghPutFile(GITHUB_TOKEN, gh.login, GITHUB_REPO, '.github/workflows/auto-update.yml', workflowContent, 'chore: 配置自动更新工作流');
+    ok(result.updated
+        ? '已写入（上游发版后每 6 小时自动同步到本仓库 master 并触发部署；可在仓库 Actions 里禁用）'
+        : '已是最新，无需改动');
+} else {
+    step('自动更新');
+    // off 是期望状态：仓库里若还留着上次开启时的工作流，删掉才算真正关闭
+    const result = await ghDeleteFile(GITHUB_TOKEN, gh.login, GITHUB_REPO, '.github/workflows/auto-update.yml', 'chore: 关闭自动更新，移除同步工作流');
+    ok(result.deleted
+        ? '已移除仓库里的自动更新工作流（自动更新已关闭）'
+        : '未开启（仓库里也没有自动更新工作流）。以后想开启：重跑 deploy 选开启，或 --auto-update on');
+}
+
+// ---------- 8. 收尾 ----------
 
 console.log('\n========== 部署完成 ==========');
 console.log(`站点地址：${siteUrl}`);
@@ -289,6 +335,8 @@ if (sso) {
     console.log('访问控制已开启：普通访客要 Vercel 登录才能看到站点。verify.mjs 会生成"自动化绕过"密钥照常自动验证');
 }
 console.log('下一步：');
-console.log(`  1. node scripts/verify.mjs --url ${siteUrl}`);
-console.log('  2. 打开站点 → 输入 ACCESS_KEY 登录 → GitHub配置 页创建中转仓库工作流 → 首次转存');
-console.log(`  3. 自动更新：站内"GitHub 配置 → 配置自动更新"可开启`);
+console.log(`  1. node scripts/verify.mjs --url ${siteUrl}${GITHUB_REPO === 'pocker' ? '' : ' --repo ' + GITHUB_REPO}`);
+console.log('  2. 打开站点 → 输入 ACCESS_KEY 登录 → 首次转存（中转工作流与 Secrets 会自动写入）');
+console.log(autoUpdateEnabled
+    ? '  3. 自动更新已开启：上游发版后 6 小时内自动同步；运行记录在仓库的 Actions 页'
+    : '  3. 以后想更新这个站点：重跑 deploy.mjs 即可（也可用 --auto-update on 开启自动更新）');

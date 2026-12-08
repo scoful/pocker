@@ -258,15 +258,6 @@ export const tourSteps = {
             }
         },
         {
-            element: '#auto-update-button',
-            popover: {
-                title: '可配置自动更新',
-                description: '点击配置自动更新功能，需要填写已部署在 Vercel 上的项目名称（默认是：pocker）',
-                side: 'right',
-                align: 'start'
-            }
-        },
-        {
             element: '#workflow-status',
             popover: {
                 title: 'GitHub 中转工作流',

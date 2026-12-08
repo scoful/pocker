@@ -53,112 +53,56 @@ git push origin master
 
 ### 架构概览
 ```
-用户应用 → 版本检查 → GitHub API → 自动更新工作流 → 代码同步
+作者发版（release.mjs 改 version.js 并推送 master）
+    ↓ 6 小时内
+用户部署仓库的 auto-update 工作流（schedule 触发）
+    ↓ 检测到上游 version.js 变化
+git reset --hard 到上游 master → force push → Vercel 自动重新部署
 ```
 
-### 1. 版本检查机制
+### 1. 版本检查机制（更新提醒）
 
-#### 触发时机
-- 用户访问应用时自动检查
-- 使用 `useVersionCheck` Hook
+- 用户访问应用时，`useVersionCheck` Hook 调用 `/api/github/latest-tag`
+- 读取上游仓库最新 tag 与本地 `APP_CONFIG.version` 做语义化比较
+- 有新版本且 24 小时内没关闭过通知时，显示更新提示
 
-#### 检查流程
-```javascript
-// src/hooks/useVersionCheck.js
-1. 调用 /api/github/latest-tag 接口
-2. 获取当前版本：APP_CONFIG.version
-3. 获取最新版本：GitHub API tags[0].name
-4. 语义化版本比较（major.minor.patch）
-5. 如果有新版本且未在24小时内关闭过通知，显示更新提示
-```
+### 2. 自动同步工作流
 
-#### 版本比较算法
-```javascript
-// 示例：当前 v0.2.1，最新 v0.2.3
-const currentParts = ['0', '2', '1'];
-const latestParts = ['0', '2', '3'];
+文件位置：用户部署仓库的 `.github/workflows/auto-update.yml`（由 deploy.mjs 在部署时写入，opt-in）。
 
-// 逐位比较：0=0, 2=2, 1<3 → 需要更新
-```
+触发条件：每 6 小时定时 + 手动（workflow_dispatch）。
 
-### 2. 自动更新工作流
-
-#### GitHub Actions配置
-文件位置：`.github/workflows/auto-update.yml`
-
-#### 工作流触发条件
-```yaml
-on:
-  schedule:
-    - cron: '0 */6 * * *'  # 每6小时执行一次
-  workflow_dispatch:        # 手动触发
-```
-
-#### 核心同步逻辑
+核心逻辑（镜像式同步）：
 ```bash
-# 1. 检查是否需要同步
-git clone https://github.com/scoful/pocker.git temp
-UPSTREAM_HASH=$(sha256sum temp/src/config/version.js | awk '{print $1}')
-LOCAL_HASH=$(sha256sum src/config/version.js | awk '{print $1}')
+# 1. 同步信号 = 上游 version.js 的内容：作者没发版就什么都不做
+#    （未发布的 master 提交不会波及任何部署副本）
+git fetch upstream master
+比较 upstream/master 与 HEAD 的 src/config/version.js
 
-# 2. 如果hash不同，执行同步
-if [ "$UPSTREAM_HASH" != "$LOCAL_HASH" ]; then
-    # 备份自动更新工作流
-    cp .github/workflows/auto-update.yml /tmp/auto-update.yml
-    
-    # 清空当前目录（保留.git）
-    find . -maxdepth 1 -not -path './.git' -not -path . -exec rm -rf {} \;
-    
-    # 同步上游代码
-    rsync -av --exclude='.git' --exclude='.github/workflows/auto-update.yml' temp/ .
-    
-    # 恢复自动更新工作流
-    mkdir -p .github/workflows && mv /tmp/auto-update.yml .github/workflows/auto-update.yml
-    
-    # 提交更改
-    git add .
-    git commit -m "Sync with scoful/pocker"
-    git push origin master
-fi
+# 2. 有新版本才镜像同步：完全对齐上游 master 并 force push
+#    工作流文件本身也在上游仓库里，随之更新到最新（自愈）
+git reset --hard upstream/master
+git push origin HEAD:master --force
 ```
 
 ### 3. 关键设计原则
 
-#### 防止自引用
-```bash
-# 检查上游仓库是否为自己
-UPSTREAM_REPO="scoful/pocker"
-CURRENT_REPO="${{github.repository}}"
-if [ "$UPSTREAM_REPO" = "$CURRENT_REPO" ]; then
-    echo "Self-reference detected. Aborting workflow."
-    exit 0
-fi
-```
-
-#### 保护关键文件
-- 自动更新工作流文件不会被覆盖
-- 确保用户的自动更新配置不丢失
-
-#### 错误处理
-- 同步失败时自动创建Issue
-- 包含详细的错误日志
-- 自动关闭之前的失败Issue
+- **防自引用**：在上游仓库自身上永不运行（job 级 `if: github.repository != 'scoful/pocker'`）
+- **只同步已发布版本**：version.js 不变就不动作，避免无意义的空部署
+- **分支固定**：只推 master（deploy.mjs 管控分支纪律，verify 检查生产分支）
+- **无第三方依赖**：不使用任何第三方 Action；失败直接体现在 Actions 运行状态
 
 ## 👥 用户自动更新配置
 
-### 1. 在应用中配置
-1. 访问"GitHub配置"页面
-2. 点击"配置自动更新"
-3. 输入仓库名称（格式：`repository-name`）
-4. 系统自动检查仓库存在性
-5. 自动创建自动更新工作流
+### 1. 开启方式
 
+- **部署时**：deploy.mjs 会询问"要不要开启自动更新"，选开启即可
+- **已部署的站点**：重跑 `node scripts/deploy.mjs`（选择开启，或加 `--auto-update on`）
 
 ### 2. 配置验证
-系统会自动验证：
-- 仓库是否存在
-- 是否有写入权限
-- 工作流是否正确创建
+
+- 跑 `node scripts/verify.mjs` 会检查自动更新工作流是否就位、内容是否与上游一致
+- 运行记录在部署仓库的 Actions 页可见；不需要时在仓库里禁用该工作流即可
 
 ## 🔧 故障排除
 
@@ -187,7 +131,7 @@ console.error('Failed to check version:', error);
 **解决方案**：
 - 检查GitHub Actions日志
 - 验证Token权限
-- 查看自动创建的Issue
+- 重跑 deploy.mjs 可对齐工作流（或先跑 verify.mjs 看工作流是否与上游一致）
 
 #### 3. 版本号不匹配
 **症状**：显示错误的版本信息

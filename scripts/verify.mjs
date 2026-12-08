@@ -182,6 +182,25 @@ await check('GitHub 中转仓库', async () => {
     }
 });
 
+await check('自动更新工作流', async () => {
+    const {login} = await ghGetUser(GITHUB_TOKEN);
+    const repo = await ghGetRepo(GITHUB_TOKEN, login, GITHUB_REPO);
+    if (!repo) throw new Error(`代码仓库 ${login}/${GITHUB_REPO} 不存在`);
+
+    const au = await ghGetWorkflowFile(GITHUB_TOKEN, login, GITHUB_REPO, '.github/workflows/auto-update.yml');
+    if (!au.exists) {
+        warn('自动更新未开启 —— 需要时重跑 deploy.mjs 并选择开启（或 --auto-update on）');
+        return;
+    }
+    ok('已就位：上游发版后每 6 小时自动同步到本仓库 master 并触发部署');
+
+    // 与上游仓库里的工作流版本比对，不一致说明该重新部署一次对齐
+    const upstream = await ghGetWorkflowFile(GITHUB_TOKEN, 'scoful', 'pocker', '.github/workflows/auto-update.yml');
+    if (upstream.exists && upstream.content !== au.content) {
+        warn('本地工作流与上游最新版不一致，重跑 deploy.mjs 可对齐');
+    }
+});
+
 console.log('\n========== 体检结果 ==========');
 if (failures) {
     console.log(`有 ${failures} 项不通过，按上面的提示处理后重跑：node scripts/verify.mjs`);

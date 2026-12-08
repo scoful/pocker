@@ -37,7 +37,7 @@ export function UpdateNotification({show}) {
                 </svg>
                 <div>
                     <p className="font-medium">有新版本可用</p>
-                    <p className="text-sm">请到“GitHub 配置”-“配置自动更新”，配置一下</p>
+                    <p className="text-sm">已开启自动更新的站点会自动同步；未开启的可重跑部署脚本（deploy.mjs）更新</p>
                 </div>
             </div>
             <button

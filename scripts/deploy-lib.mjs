@@ -130,7 +130,48 @@ export async function ghGetWorkflowFile(token, owner, repo, file) {
     if (res.status === 404) return {exists: false};
     if (!res.ok) throw new Error(`读取 ${file} 失败（HTTP ${res.status}）`);
     const data = await res.json();
-    return {exists: true, sha: data.sha};
+    return {exists: true, sha: data.sha, content: Buffer.from(data.content, 'base64').toString('utf-8')};
+}
+
+// 写仓库文件（幂等）：内容一致就不写；不一致才带旧 sha 整体覆盖（GitHub 要求）。
+// 行尾统一后再比较，避免 CRLF/LF 差异反复重写
+export async function ghPutFile(token, owner, repo, file, content, message) {
+    const existing = await ghGetWorkflowFile(token, owner, repo, file);
+    const normalize = (text) => (text || '').replace(/\r\n/g, '\n').trim();
+    if (existing.exists && normalize(existing.content) === normalize(content)) {
+        return {updated: false};
+    }
+
+    const body = {message, content: Buffer.from(content, 'utf8').toString('base64')};
+    if (existing.exists) body.sha = existing.sha;
+
+    const res = await apiFetch(`https://api.github.com/repos/${owner}/${repo}/contents/${file}`, {
+        method: 'PUT',
+        headers: {...ghHeaders(token), 'Content-Type': 'application/json'},
+        body: JSON.stringify(body)
+    });
+    if (!res.ok) {
+        const hint = res.status === 403 ? '：token 缺 workflow 或 repo 权限'
+            : (res.status === 404 ? '：仓库不存在' : '');
+        throw new Error(`写入 ${file} 失败（HTTP ${res.status}）${hint}`);
+    }
+    return {updated: true};
+}
+
+// 删除仓库文件（幂等）：不存在就直接返回成功
+export async function ghDeleteFile(token, owner, repo, file, message) {
+    const existing = await ghGetWorkflowFile(token, owner, repo, file);
+    if (!existing.exists) return {deleted: false};
+
+    const res = await apiFetch(`https://api.github.com/repos/${owner}/${repo}/contents/${file}`, {
+        method: 'DELETE',
+        headers: {...ghHeaders(token), 'Content-Type': 'application/json'},
+        body: JSON.stringify({message, sha: existing.sha})
+    });
+    if (!res.ok) {
+        throw new Error(`删除 ${file} 失败（HTTP ${res.status}）`);
+    }
+    return {deleted: true};
 }
 
 // ---------- 网络与代理 ----------
