@@ -147,6 +147,8 @@ const envVars = [
     // 站点内的"自动更新开关"要靠它定位代码仓库（自动更新工作流在代码仓库里，不在中转仓库）
     {key: 'DEPLOY_REPO', value: `${gh.login}/${GITHUB_REPO}`}
 ];
+// 本地开发也保持一致（.env.local 已有该键时不覆盖）：没有它，本地站点的自动更新开关会显示"旧版部署"
+if (!DRY) ensureEnvLocal('DEPLOY_REPO', `${gh.login}/${GITHUB_REPO}`);
 const missingCloud = envVars.filter(item => !item.value);
 if (missingCloud.length) {
     fail(`缺少 ${missingCloud.map(item => item.key).join(' / ')}，Vercel 项目建不起来。先跑 preflight.mjs`);

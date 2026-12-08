@@ -267,7 +267,9 @@ jobs:
 
 // 写入工作流文件（幂等）：内容一致就不写，避免无意义的 commit；不一致才带 sha 整体覆盖。
 // 内容比较时统一行尾，避免因为 CRLF/LF 差异反复重写。
-const writeWorkflowFile = async ({content, message, repo = TRANSFER_REPO_NAME, workflowFile = TRANSFER_WORKFLOW_FILE, attempt = 0}) => {
+// 写入工作流文件（幂等）：内容一致就不写，避免无意义的 commit；不一致才带 sha 整体覆盖。
+// 内容比较时统一行尾，避免因为 CRLF/LF 差异反复重写。
+export const writeWorkflowFile = async ({content, message, repo = TRANSFER_REPO_NAME, workflowFile = TRANSFER_WORKFLOW_FILE, attempt = 0}) => {
     const username = await getUsername();
     const existing = await checkWorkflowFile(workflowFile, repo);
     const normalize = (text) => (text || '').replace(/\r\n/g, '\n').trim();
