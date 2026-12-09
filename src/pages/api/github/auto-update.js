@@ -12,19 +12,75 @@ const getDeployRepo = () => {
     return repo.split('/');
 };
 
-// 从上游仓库拉取最新工作流模板：单一事实来源，开关动作永远写入上游最新版
+// 内置兜底模板：上游仓库还没有这个文件（新版本未发布）或拉取失败时使用。
+// 内容与 .github/workflows/auto-update.yml 保持一致，改动任何一份都要同步另一份
+const BUNDLED_TEMPLATE = `name: Auto Update
+
+# 上游发新版本后，把本仓库镜像到上游 master 并触发部署。
+# 两个约束：
+#   1. 只同步"已发布版本"——信号是上游 src/config/version.js 的内容，
+#      作者没发版（只是往 master 推代码）就不会波及任何部署副本
+#   2. 在上游仓库自身上永远不运行（见 job 的 if 条件）
+# 本工作流文件也在上游仓库里，每次同步会一起更新到最新版（自愈）。
+# 注意：站点开关接口里有一份本文件的内置兜底副本
+# （src/pages/api/github/auto-update.js 的 BUNDLED_TEMPLATE），改动要两份同步
+
+permissions:
+  contents: write
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+jobs:
+  sync:
+    name: Sync released version from upstream
+    runs-on: ubuntu-latest
+    if: github.repository != 'scoful/pocker'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sync released version from upstream
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/scoful/pocker.git
+          git fetch upstream master
+
+          # 同步信号 = 上游 version.js 的内容（只有作者发版才会变）。
+          # 一致就不做任何事，避免无意义的空部署
+          UPSTREAM_HASH=$(git show upstream/master:src/config/version.js | sha256sum | awk '{print $1}')
+          LOCAL_HASH=$(git show HEAD:src/config/version.js | sha256sum | awk '{print $1}')
+          if [ "$UPSTREAM_HASH" = "$LOCAL_HASH" ]; then
+            echo "::notice::上游没有发布新版本，跳过同步"
+            exit 0
+          fi
+
+          # 镜像式同步：完全对齐上游 master（本工作流文件也随之更新到最新，自愈）。
+          # force push 是"镜像"语义的一部分：用户部署仓库不承载本地改动，
+          # 环境变量都在 Vercel 上，不在仓库里
+          git reset --hard upstream/master
+          git push origin HEAD:master --force
+`;
+
+// 从上游仓库拉取最新工作流模板：单一事实来源，开关动作永远写入上游最新版。
+// 上游拉不到（未发版 404、限流、网络失败）时退回内置兜底模板，保证开关始终可用
 const fetchUpstreamTemplate = async () => {
-    const response = await fetch(`https://api.github.com/repos/${UPSTREAM_REPO}/contents/${AUTO_UPDATE_FILE}`, {
-        headers: {
-            'Authorization': `Bearer ${process.env.GITHUB_TOKEN}`,
-            'Accept': 'application/vnd.github.v3+json'
+    try {
+        const response = await fetch(`https://api.github.com/repos/${UPSTREAM_REPO}/contents/${AUTO_UPDATE_FILE}`, {
+            headers: {
+                'Authorization': `Bearer ${process.env.GITHUB_TOKEN}`,
+                'Accept': 'application/vnd.github.v3+json'
+            }
+        });
+        if (response.ok) {
+            const data = await response.json();
+            return Buffer.from(data.content, 'base64').toString('utf-8');
         }
-    });
-    if (!response.ok) {
-        throw new Error(`获取上游工作流模板失败（HTTP ${response.status}）`);
+    } catch {
+        // 上游不可达，走下面的兜底
     }
-    const data = await response.json();
-    return Buffer.from(data.content, 'base64').toString('utf-8');
+    return BUNDLED_TEMPLATE;
 };
 
 const handler = async (req, res) => {

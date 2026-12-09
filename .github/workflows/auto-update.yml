@@ -6,6 +6,8 @@ name: Auto Update
 #      作者没发版（只是往 master 推代码）就不会波及任何部署副本
 #   2. 在上游仓库自身上永远不运行（见 job 的 if 条件）
 # 本工作流文件也在上游仓库里，每次同步会一起更新到最新版（自愈）。
+# 注意：站点开关接口里有一份本文件的内置兜底副本
+# （src/pages/api/github/auto-update.js 的 BUNDLED_TEMPLATE），改动要两份同步
 
 permissions:
   contents: write
