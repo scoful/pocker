@@ -437,7 +437,7 @@ export const triggerTransfer = async ({source, target, sourceDigest = ''}) => {
             },
             body: JSON.stringify({
                 event_type: 'startTransfer',
-                client_payload: {source, target, sourceDigest}
+                client_payload: {source, target, source_digest: sourceDigest}
             })
         }
     );
