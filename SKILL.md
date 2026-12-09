@@ -12,6 +12,8 @@ description: Deploy the Pocker project (a self-hosted Docker registry UI on Verc
 
 - 脚本幂等：任何一步失败，修复后重跑同一命令即可，不会留下半成品。
 - 凡是浏览器里办的事（注册账号、创建令牌、GitHub App 授权）只能用户做，AI 负责引导并等待。
+- **密钥绝不进对话**：绝不让用户把任何密钥粘贴到对话里。先 `node scripts/preflight.mjs --init-env` 生成 `.env.local` 模板，由用户自行编辑填写，AI 只靠 preflight 复检（掩码输出）确认。
+- **步骤指引给官方文档**：凭据获取的图文步骤在 https://pocker-doc.vercel.app/quickStart/stepTwo 与 docs/DEPLOY.md 第一节——把链接给用户，AI 不要凭记忆转述步骤。
 - 未经用户明确要求，绝不 push 到 origin（上游仓库）。
 - 网络直连失败时，先问用户"你本机有代理吗？地址多少？"，再用 `--proxy <地址>` 重跑。
 
@@ -19,16 +21,16 @@ description: Deploy the Pocker project (a self-hosted Docker registry UI on Verc
 
 ### 1. 引导用户备齐凭据（唯一的人工环节）
 
-让用户创建以下凭据并写入 `.env.local`（逐项给出官方链接，见 docs/DEPLOY.md 第一节）：
+先跑 `node scripts/preflight.mjs --init-env` 生成 `.env.local` 模板（只补缺失键，不覆盖已有值），让用户**自己编辑填写**——密钥绝不能进对话。每项的图文步骤给这个链接：https://pocker-doc.vercel.app/quickStart/stepTwo
 
 | 凭据 | 要点 |
 |---|---|
-| `HUAWEICLOUD_AK/SK` | 子用户只授 SWR FullAccess |
-| `GITHUB_TOKEN` | classic，勾 `repo` + `workflow` |
-| `VERCEL_TOKEN` | Scope 团队或 Full Account 均可，建议不过期 |
+| `HUAWEICLOUD_AK/SK` | 子用户只授 SWR FullAccess；SK 只在创建时显示一次 |
+| `GITHUB_TOKEN` | classic，勾 `repo` + `workflow`，建议永久 |
+| `VERCEL_TOKEN` | Scope 选 **Full Account**（选具体项目会导致建项目/部署 403），建议不过期 |
 | `ACCESS_KEY` | 可留空，deploy.mjs 会生成强随机值 |
 
-`ACCESS_KEY` 之外还有一个浏览器动作：安装 Vercel GitHub App（preflight 会探测并给出链接）。
+用户填完 → preflight 复检。另有一个浏览器动作：安装 Vercel GitHub App（preflight 给链接；该项是警告不阻断——Vercel 边缘缓存可能误报"未连接"，实际已装好）。
 
 ### 2. 体检
 

@@ -14,26 +14,28 @@ node scripts/verify.mjs
 
 ## 一、人要做的事（一次性，约 15 分钟）
 
-AI 应把这一节念给用户听，等用户备齐后继续。
+AI 应先把这个链接给用户（图文步骤，代替口头转述）：**[环境变量获取图文步骤](https://pocker-doc.vercel.app/quickStart/stepTwo)**。要点如下，等用户备齐后继续。
 
 | # | 要办什么 | 去哪办 | 注意 |
 |---|---|---|---|
-| 1 | 华为云 AK/SK | [IAM 控制台](https://console.huaweicloud.com/iam/)：建一个用户组，只授予 **SWR FullAccess**；在该组下建子用户，取 AK/SK | 权限多了不安全，少了区域识别会失败 |
+| 1 | 华为云 AK/SK | [IAM 控制台](https://console.huaweicloud.com/iam/)：建一个用户组，只授予 **SWR FullAccess**；在该组下建子用户，取 AK/SK | 权限多了不安全，少了区域识别会失败；SK 只在创建时显示一次 |
 | 2 | GitHub Token（classic） | [github.com/settings/tokens/new](https://github.com/settings/tokens/new)：勾 **repo** 和 **workflow**，有效期选永久 | 只勾 workflow 会导致创建仓库 403；fine-grained token 权限模型不同，建议 classic |
-| 3 | Vercel Token | [vercel.com/account/tokens](https://vercel.com/account/tokens) | API 部署的凭据。Scope 选你的团队（或 Full Account）都行——脚本会自动识别部署目标团队；只有账号下有多个团队时才需要在 `.env.local` 指定 `VERCEL_TEAM_ID` |
+| 3 | Vercel Token | [vercel.com/account/tokens](https://vercel.com/account/tokens) | API 部署的凭据。**Scope 选 Full Account**——选了某个具体项目会导致建项目/部署接口 403。只有账号下有多个团队时才需要在 `.env.local` 指定 `VERCEL_TEAM_ID`（单团队/个人账号自动识别） |
 | 4 | 安装 Vercel GitHub App | [github.com/apps/vercel/installations/new](https://github.com/apps/vercel/installations/new) | 它是 Vercel 发布在 GitHub 上的仓库集成（不是手机应用）：装上后 Vercel 才能收到你的 push 并自动部署。**Repository access 选 All repositories**——选了"仅部分仓库"又没把部署仓库加进去时，Vercel 看不到你的仓库，部署会报 `repo_not_found`。已装过则无需重复，preflight 会确认。装不了 GitHub App 的替代方案见"两种部署路径" |
 | 5 | （可选）`ACCESS_KEY` | 交给 AI 生成即可（`openssl rand -hex 32`） | 站点登录密钥；不提供则 deploy.mjs 自动生成并写入 `.env.local` |
 
-备齐后，把以下值交给 AI（写进项目根目录的 `.env.local` 或环境变量）：
+备齐后**不要把密钥发给 AI**——让 AI 跑 `node scripts/preflight.mjs --init-env` 生成 `.env.local` 模板（只补缺失的键，不覆盖已有值），然后你用编辑器自行填写：
 
 ```
-GITHUB_TOKEN=ghp_xxx
-VERCEL_TOKEN=xxx
-HUAWEICLOUD_AK=xxx
-HUAWEICLOUD_SK=xxx
-ACCESS_KEY=          # 可留空，由 deploy.mjs 生成
-# VERCEL_TEAM_ID=    # 多团队账号才需要；单团队/个人账号会自动识别
+GITHUB_TOKEN=      # 第 2 步创建的
+VERCEL_TOKEN=      # 第 3 步创建的
+HUAWEICLOUD_AK=    # 第 1 步创建的
+HUAWEICLOUD_SK=    # 第 1 步创建的
+ACCESS_KEY=        # 可留空，由 deploy.mjs 生成
+# VERCEL_TEAM_ID=  # 多团队账号才需要；单团队/个人账号会自动识别
 ```
+
+> ⚠️ 密钥一旦发进 AI 对话就应视为泄露，建议立即撤销重建。填完让 AI 重跑 preflight 复检——复检只输出 ✓/✗ 和掩码，不需要看到值。
 
 ## 二、AI 执行流程
 
@@ -104,7 +106,8 @@ Vercel 分配的站点域名（`<项目名>.vercel.app`，被占用时会自动�
 部署脚本的既定策略：**直连优先，失败才走代理**（有些人的代理没开，走了反而失败）。
 
 - 代理地址**因人而异**，脚本绝不写死。网络不通时，AI 应先问用户："你本机有代理吗？地址是多少？"（Clash 常见 `http://127.0.0.1:7890`，V2Ray 常见 `10809` 端口），然后用 `--proxy <地址>` 传入，或让用户写进环境变量 `HTTPS_PROXY`
-- 不同网络出口访问 Vercel API 可能拿到不同新鲜度的数据（边缘缓存）：探测类接口已带重试，空结果不作数；有疑问就隔几分钟再验一次
+- 华为云检查用的是华为云官方 SDK，**不走 `--proxy` 封装**：SDK 请求 DNS/网络抖动失败时，换网络环境（切 Wi-Fi/热点）重跑即可。`NODE_USE_ENV_PROXY=1` 前缀可让 Node 原生 fetch 走系统代理（对 GitHub/Vercel 接口有效），对华为云 SDK 无效
+- 不同网络出口访问 Vercel API 可能拿到不同新鲜度的数据（边缘缓存）：**直连出口可能显示"未连接 GitHub App"而实际已装好**。preflight 已把该项降级为警告、不阻断；有疑问就用 `NODE_USE_ENV_PROXY=1` 重跑（请求走代理出口）或隔几分钟再验，deploy 后 verify 会最终确认
 
 ## 五、常用参数
 
