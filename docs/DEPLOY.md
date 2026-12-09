@@ -66,8 +66,8 @@ node scripts/deploy.mjs --sso none
 脚本做的事（全部幂等）：
 
 1. 创建你的 GitHub 私有代码仓库（默认名 `pocker`），把上游 `master` 推上去
-2. 创建 Vercel 项目（默认名 `pocker`）：框架 Next.js、写入 4 个环境变量、关联 Git 仓库、按第 2 步的决定设置访问控制
-3. 触发生产部署并等待 READY（通常 2-5 分钟）
+2. 创建 Vercel 项目（默认名 `pocker`）：框架 Next.js、写入环境变量、关联 Git 仓库、按第 2 步的决定设置访问控制
+3. 部署：push 已触发 Vercel 自动构建，脚本按 commit 找到它并等 READY（首次部署等不到时才显式触发；通常 2-5 分钟）
 4. 创建中转仓库 `myDockerHub`（私有）；转存工作流与 SWR Secrets 由网站在**首次转存时自动写入**，不需要提前手动配
 
 验收标准：输出"部署完成"和站点地址。

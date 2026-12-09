@@ -2,7 +2,7 @@
 //   1. 确保用户的私有代码仓库存在，并把上游 master 推上去
 //   2. 确保远端 master = master（分支从这里固定，历史乱象不管）
 //   3. 确保 Vercel 项目存在：框架/环境变量/Git 关联/访问控制一次到位
-//   4. 触发生产部署并等到 READY
+//   4. 部署：优先等 push 触发的 Vercel 自动构建（等不到才显式触发），等到 READY
 //   5. 确保中转仓库 myDockerHub 存在（工作流与 Secrets 由网站在首次转存时自动补齐）
 //
 // 用法：
@@ -27,7 +27,7 @@ import {
     loadEnv, parseArgs, setProxy, ensureEnvLocal, repoRoot, ok, warn, fail, mask,
     ghGetUser, ghGetRepo, ghCreateRepo, ghPutFile, ghDeleteFile,
     vGetUser, vResolveTeam, vGetProject, vCreateProject, vPatchProject, vUpsertEnv,
-    vDeployFromGit, vWaitDeployment, normalizeSso, SSO_DEPLOYMENT_TYPES
+    vDeployFromGit, vWaitDeployment, vListDeployments, normalizeSso, SSO_DEPLOYMENT_TYPES
 } from './deploy-lib.mjs';
 
 loadEnv();
@@ -174,7 +174,7 @@ if (DRY) {
     console.log('\n[dry-run] 计划如下，未做任何变更：');
     console.log(`  1. 确保 GitHub 私有仓库 ${gh.login}/${GITHUB_REPO}，推送 origin/master → master`);
     console.log(`  2. 确保 Vercel 项目 ${VERCEL_PROJECT}（framework=nextjs，git=${gh.login}/${GITHUB_REPO}，sso=${sso ? sso.deploymentType : '无'}，环境变量 5 个）`);
-    console.log('  3. 触发生产部署并等待 READY');
+    console.log('  3. 部署：优先等 push 触发的自动构建（等不到则显式触发），直到 READY');
     console.log('  4. 确保 GitHub 私有仓库 myDockerHub（中转仓库，工作流由网站首次转存时自动写）');
     console.log(`  5. 自动更新工作流：${autoUpdateEnabled ? '写入用户仓库（上游发版每 6 小时自动同步）' : '移除仓库里的自动更新工作流（若存在），确保处于关闭状态'}`);
     process.exit(0);
@@ -217,6 +217,7 @@ step(`推送 ${sourceRef.slice(0, 7)} → ${gh.login}/${GITHUB_REPO} 的 ${BRANC
 const pushUrl = `https://x-access-token:${encodeURIComponent(GITHUB_TOKEN)}@github.com/${gh.login}/${GITHUB_REPO}.git`;
 const pushArgs = ['push', pushUrl, `${sourceRef}:refs/heads/${BRANCH}`];
 if (FORCE) pushArgs.push('--force');
+const pushStartedAt = Date.now();
 const pushed = spawnSync('git', pushArgs, {cwd: repoRoot, encoding: 'utf8'});
 if (pushed.status !== 0) {
     const message = [pushed.stdout, pushed.stderr].filter(Boolean).join('\n');
@@ -228,6 +229,9 @@ if (pushed.status !== 0) {
     process.exit(1);
 }
 ok(`已推送（远端 ${BRANCH} = ${sourceRef.slice(0, 7)}），默认分支即 ${BRANCH}`);
+// git 对"远端已是这个提交"的推送输出 up-to-date：没有 push 事件，Vercel 不会自动构建，
+// 部署阶段只能显式触发（也正好让改动过的环境变量生效）
+const pushCreatedNewRef = !/everything up-to-date/i.test(pushed.stdout || '');
 
 // ---------- 4. Vercel 项目 ----------
 
@@ -270,16 +274,39 @@ if (productionBranch && productionBranch !== BRANCH) {
         + '请在 Vercel 控制台 Project Settings → Git → Production Branch 改成 master');
 }
 
-// ---------- 5. 触发部署并等待 ----------
+// ---------- 5. 部署：优先等 push 触发的自动构建，等不到才显式触发 ----------
+// Vercel 的 git 关联对每次 push 自动构建；deploy.mjs 再显式触发会造成同一 commit
+// 构建两次。所以先按 commit 短轮询找 webhook 的那次部署，找到就只等它；找不到
+// （首次部署时 push 早于 git 关联建立、push 无新提交、自动构建被关闭）再显式触发
 
-step('触发生产部署');
-const deployment = await vDeployFromGit(VERCEL_TOKEN, teamId, {
-    project: VERCEL_PROJECT,
-    githubOrg: gh.login,
-    githubRepo: GITHUB_REPO,
-    ref: BRANCH
-});
-ok(`部署已排队：${deployment.url || deployment.id}`);
+step('部署（优先等 push 触发的自动构建）');
+const WEBHOOK_WAIT_MS = 60 * 1000;
+let deployment = null;
+if (pushCreatedNewRef) {
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < WEBHOOK_WAIT_MS) {
+        const list = await vListDeployments(VERCEL_TOKEN, teamId, project.id, 10);
+        // 列表按创建时间倒序，find 即最新一次；只认本次 push 之后创建且 commit 对得上的
+        deployment = list.find(d =>
+            (d.meta || {}).githubCommitSha === sourceRef
+            && d.createdAt >= pushStartedAt - 2 * 60 * 1000);
+        if (deployment) break;
+        await new Promise(resolve => setTimeout(resolve, 10 * 1000));
+    }
+}
+
+if (deployment) {
+    ok(`push 触发的自动构建已找到：${deployment.url || deployment.id}${deployment.readyState === 'READY' ? '（已完成）' : ''}`);
+} else {
+    warn('没等到 push 触发的自动构建（首次部署 / push 无新提交 / 自动构建被关），显式触发一次');
+    deployment = await vDeployFromGit(VERCEL_TOKEN, teamId, {
+        project: VERCEL_PROJECT,
+        githubOrg: gh.login,
+        githubRepo: GITHUB_REPO,
+        ref: BRANCH
+    });
+    ok(`部署已排队：${deployment.url || deployment.id}`);
+}
 
 step('等待部署完成（通常 2-5 分钟）');
 let lastState = '';
