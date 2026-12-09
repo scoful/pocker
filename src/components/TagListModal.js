@@ -11,7 +11,8 @@ const buildSourceUrl = (source) => {
     if (!match) return null;
     const [, registry, repoPath, tag] = match;
     if (registry === 'docker.io') {
-        return `https://hub.docker.com/r/${repoPath}/tags/${tag}`;
+        // Docker Hub 实际的标签详情页是 /layers/{命名空间}/{仓库}/{标签}/images
+        return `https://hub.docker.com/layers/${repoPath}/${tag}/images`;
     }
     if (registry === 'ghcr.io') {
         // GHCR 没有稳定的单标签页，落到包页面
