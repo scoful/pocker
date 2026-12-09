@@ -449,6 +449,46 @@ export const triggerTransfer = async ({source, target, sourceDigest = ''}) => {
     return {dispatchedAt, target};
 };
 
+// 反查"某仓库的各标签是从哪转存来的"：扫中转仓库的 Actions 运行记录，
+// run-name 固定为"转存 {源} → {目标}"（见 buildTransferWorkflow 的 run-name），
+// 相当于不用落库的来源账本。只覆盖本站转存过的标签；运行记录默认保留 90 天，
+// 手动 docker push 的标签查不到。运行按时间倒序，同一标签保留最近一次的来源。
+// 返回 { [标签名]: 源镜像地址 }
+export const getRepoTagSources = async (namespace, repository) => {
+    const username = await getUsername();
+    const targetInfix = `/${namespace}/${repository}:`;
+    const sources = {};
+
+    // 每页 100 条、最多翻 3 页：个人版转存频次下足够覆盖最近半年的记录
+    for (let page = 1; page <= 3; page++) {
+        const response = await fetch(
+            `https://api.github.com/repos/${username}/${TRANSFER_REPO_NAME}/actions/runs?event=repository_dispatch&per_page=100&page=${page}`,
+            {
+                headers: {
+                    'Authorization': `Bearer ${GITHUB_TOKEN}`,
+                    'Accept': 'application/vnd.github.v3+json'
+                }
+            }
+        );
+        if (!response.ok) {
+            throw new Error(`读取转存记录失败（HTTP ${response.status}）`);
+        }
+        const data = await response.json();
+        const runs = data.workflow_runs || [];
+        for (const run of runs) {
+            const match = /^转存 (.+) → (.+)$/.exec(run.display_title || '');
+            if (!match) continue;
+            const [, source, target] = match;
+            if (!target.includes(targetInfix)) continue;
+            const tag = target.slice(target.lastIndexOf(':') + 1);
+            if (!sources[tag]) sources[tag] = source;
+        }
+        if (runs.length < 100 || page * 100 >= (data.total_count || 0)) break;
+    }
+
+    return sources;
+};
+
 // 检查某一次转存对应的 run。
 // GitHub 的 run 列表不返回 client_payload，但会返回 display_title（即工作流的 run-name），
 // 我们把"源 → 目标"写进 run-name，因此可以按目标镜像精确匹配，不会再把上一次的 run 当成本次结果。

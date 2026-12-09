@@ -5,6 +5,21 @@ import {SWR_CONSTANTS} from '@/utils/constants';
 import {apiRequest} from '@/utils/api';
 import {getEffectiveRegion} from '@/utils/currentRegion';
 
+// 把来源镜像地址转成浏览器能打开的页面；不认识的来源返回 null（标签保持纯文本）
+const buildSourceUrl = (source) => {
+    const match = /^([^/]+)\/(.+):([^:]+)$/.exec(source || '');
+    if (!match) return null;
+    const [, registry, repoPath, tag] = match;
+    if (registry === 'docker.io') {
+        return `https://hub.docker.com/r/${repoPath}/tags/${tag}`;
+    }
+    if (registry === 'ghcr.io') {
+        // GHCR 没有稳定的单标签页，落到包页面
+        return `https://github.com/${repoPath}/pkgs/container/${repoPath.split('/').pop()}`;
+    }
+    return null;
+};
+
 export default function TagListModal({isOpen, onClose, repoName, namespace}) {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
@@ -24,6 +39,9 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
     const [loginCommand, setLoginCommand] = useState('');
     const [showLoginCommand, setShowLoginCommand] = useState(false);
     const [currentRegion, setCurrentRegion] = useState('');
+    // 各标签的转存来源（{ [tag]: 源地址 }），用于把标签名链回原始页面；
+    // 查不到的标签（手动 push、记录过期）保持纯文本
+    const [tagSources, setTagSources] = useState(null);
     // 本弹窗里唯一会改数据的是"删除标签"（仓库的标签数会变）。
     // 只查看标签就关闭时，父页面不该再拉一次仓库列表
     const changedRef = useRef(false);
@@ -50,6 +68,18 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
             })
             .catch(() => {
                 if (!cancelled) setLoginCommand('');
+            });
+
+        // 标签来源是辅助信息：查不到（没转过、记录过期）就静默退化成纯文本
+        apiRequest(`/api/github/tag-source?namespace=${encodeURIComponent(namespace)}&repository=${encodeURIComponent(repoName)}`)
+            .then((response) => response.json())
+            .then((data) => {
+                if (!cancelled && data.success) {
+                    setTagSources(data.data.sources || {});
+                }
+            })
+            .catch(() => {
+                if (!cancelled) setTagSources(null);
             });
 
         return () => {
@@ -462,7 +492,23 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
                                             <tr key={`${tag.Tag}-${index}`}
                                                 className="hover:bg-gray-50 dark:hover:bg-gray-700">
                                                 <td className="px-4 py-2 whitespace-nowrap text-sm text-blue-600 dark:text-blue-500">
-                                                    {tag.Tag}
+                                                    {(() => {
+                                                        const source = tagSources && tagSources[tag.Tag];
+                                                        const url = buildSourceUrl(source);
+                                                        return url ? (
+                                                            <a href={url} target="_blank" rel="noreferrer"
+                                                               className="hover:underline inline-flex items-center gap-0.5"
+                                                               title={`来源：${source}`}>
+                                                                {tag.Tag}
+                                                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24"
+                                                                     stroke="currentColor">
+                                                                    <path strokeLinecap="round" strokeLinejoin="round"
+                                                                          strokeWidth={2}
+                                                                          d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
+                                                                </svg>
+                                                            </a>
+                                                        ) : tag.Tag;
+                                                    })()}
                                                 </td>
                                                 <td className="px-4 py-2 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                                                     {formatSize(tag.size)}

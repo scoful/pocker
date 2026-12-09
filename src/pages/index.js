@@ -29,6 +29,7 @@ export default function HomePage() {
     const [totalPages, setTotalPages] = useState(1);
     const [searchKey, setSearchKey] = useState('');
     const [searchTimeout, setSearchTimeout] = useState(null);
+    const [accessFilter, setAccessFilter] = useState('');
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [newRepoName, setNewRepoName] = useState('');
     const [repoNameValidation, setRepoNameValidation] = useState({isValid: true, error: null});
@@ -62,13 +63,13 @@ export default function HomePage() {
         if (isAuth && regionReady) {
             fetchRepositories(currentPage);
         }
-    }, [isAuth, regionReady, currentPage, pageSize]);
+    }, [isAuth, regionReady, currentPage, pageSize, accessFilter]);
 
     const fetchRepositories = async (page, search = searchKey) => {
         setLoading(true);
         setError("");
         try {
-            const response = await apiRequest(`/api/swr/repositories?page=${page}&pageSize=${pageSize}&searchKey=${encodeURIComponent(search)}`);
+            const response = await apiRequest(`/api/swr/repositories?page=${page}&pageSize=${pageSize}&access=${encodeURIComponent(accessFilter)}&searchKey=${encodeURIComponent(search)}`);
             const data = await response.json();
             if (data.success) {
                 setRepositories(data);
@@ -163,6 +164,12 @@ export default function HomePage() {
     const handleSearch = (e) => {
         const value = e.target.value;
         setSearchKey(value);
+    };
+
+    // 筛选变更：回第一页，由上面的 effect 统一发起请求（与 pageSize 同一模式）
+    const handleAccessFilterChange = (e) => {
+        setAccessFilter(e.target.value);
+        setCurrentPage(1);
     };
 
     // 新增处理回车事件的函数
@@ -431,6 +438,16 @@ export default function HomePage() {
                                 >
                                     创建镜像
                                 </button>
+                                <select
+                                    value={accessFilter}
+                                    onChange={handleAccessFilterChange}
+                                    title="按公开/私有筛选"
+                                    className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-blue-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
+                                >
+                                    <option value="">全部</option>
+                                    <option value="public">公开</option>
+                                    <option value="private">私有</option>
+                                </select>
                                 <div className="relative">
                                     <input
                                         id="search-image"
