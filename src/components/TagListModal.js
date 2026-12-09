@@ -496,19 +496,31 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
                                                     {(() => {
                                                         const source = tagSources && tagSources[tag.Tag];
                                                         const url = buildSourceUrl(source);
-                                                        return url ? (
-                                                            <a href={url} target="_blank" rel="noreferrer"
-                                                               className="hover:underline inline-flex items-center gap-0.5"
-                                                               title={`来源：${source}`}>
-                                                                {tag.Tag}
-                                                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24"
-                                                                     stroke="currentColor">
-                                                                    <path strokeLinecap="round" strokeLinejoin="round"
-                                                                          strokeWidth={2}
-                                                                          d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
-                                                                </svg>
-                                                            </a>
-                                                        ) : tag.Tag;
+                                                        const platform = source
+                                                            ? (source.startsWith('ghcr.io') ? 'GHCR' : source.startsWith('docker.io') ? 'Docker Hub' : null)
+                                                            : null;
+                                                        return (
+                                                            <span className="inline-flex items-center gap-1.5">
+                                                                {platform && (
+                                                                    <span className="px-1.5 py-0.5 text-[10px] rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-300">
+                                                                        {platform}
+                                                                    </span>
+                                                                )}
+                                                                {url ? (
+                                                                    <a href={url} target="_blank" rel="noreferrer"
+                                                                       className="hover:underline inline-flex items-center gap-0.5"
+                                                                       title={`来源：${source}`}>
+                                                                        {tag.Tag}
+                                                                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24"
+                                                                             stroke="currentColor">
+                                                                            <path strokeLinecap="round" strokeLinejoin="round"
+                                                                                  strokeWidth={2}
+                                                                                  d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/>
+                                                                        </svg>
+                                                                    </a>
+                                                                ) : tag.Tag}
+                                                            </span>
+                                                        );
                                                     })()}
                                                 </td>
                                                 <td className="px-4 py-2 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">

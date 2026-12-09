@@ -449,15 +449,14 @@ export const triggerTransfer = async ({source, target, sourceDigest = ''}) => {
     return {dispatchedAt, target};
 };
 
-// 反查"某仓库的各标签是从哪转存来的"：扫中转仓库的 Actions 运行记录，
+// 反查"各仓库各标签是从哪转存来的"：扫中转仓库的 Actions 运行记录，
 // run-name 固定为"转存 {源} → {目标}"（见 buildTransferWorkflow 的 run-name），
 // 相当于不用落库的来源账本。只覆盖本站转存过的标签；运行记录默认保留 90 天，
-// 手动 docker push 的标签查不到。运行按时间倒序，同一标签保留最近一次的来源。
-// 返回 { [标签名]: 源镜像地址 }
-export const getRepoTagSources = async (namespace, repository) => {
+// 手动 docker push 的查不到。运行按时间倒序，同一标签保留最近一次的来源。
+// 返回 { '命名空间/仓库': { 标签: 源地址 } }
+const getTransferSourceIndex = async () => {
     const username = await getUsername();
-    const targetInfix = `/${namespace}/${repository}:`;
-    const sources = {};
+    const index = {};
 
     // 每页 100 条、最多翻 3 页：个人版转存频次下足够覆盖最近半年的记录
     for (let page = 1; page <= 3; page++) {
@@ -479,14 +478,34 @@ export const getRepoTagSources = async (namespace, repository) => {
             const match = /^转存 (.+) → (.+)$/.exec(run.display_title || '');
             if (!match) continue;
             const [, source, target] = match;
-            if (!target.includes(targetInfix)) continue;
-            const tag = target.slice(target.lastIndexOf(':') + 1);
-            if (!sources[tag]) sources[tag] = source;
+            const lastSlash = target.lastIndexOf('/');
+            const colon = target.lastIndexOf(':');
+            if (lastSlash < 0 || colon < lastSlash) continue;
+            const repoKey = target.slice(lastSlash + 1, colon);
+            const tag = target.slice(colon + 1);
+            index[repoKey] = index[repoKey] || {};
+            if (!index[repoKey][tag]) index[repoKey][tag] = source;
         }
         if (runs.length < 100 || page * 100 >= (data.total_count || 0)) break;
     }
 
-    return sources;
+    return index;
+};
+
+export const getRepoTagSources = async (namespace, repository) => {
+    const index = await getTransferSourceIndex();
+    return index[`${namespace}/${repository}`] || {};
+};
+
+// 仓库级来源平台：'docker.io' | 'ghcr.io' | 'mixed'（同一仓库两种来源都转过）
+export const getRepoSourcePlatforms = async () => {
+    const index = await getTransferSourceIndex();
+    const result = {};
+    for (const [repoKey, tags] of Object.entries(index)) {
+        const platforms = new Set(Object.values(tags).map(source => source.split('/')[0]));
+        result[repoKey] = platforms.size > 1 ? 'mixed' : [...platforms][0];
+    }
+    return result;
 };
 
 // 检查某一次转存对应的 run。

@@ -30,6 +30,10 @@ export default function HomePage() {
     const [searchKey, setSearchKey] = useState('');
     const [searchTimeout, setSearchTimeout] = useState(null);
     const [accessFilter, setAccessFilter] = useState('');
+    const [sourceFilter, setSourceFilter] = useState('');
+    // 各仓库的转存来源平台（{ '命名空间/仓库': 'docker.io'|'ghcr.io'|'mixed' }），
+    // 列表徽章用；手动 push 的仓库不在记录里，不显示徽章
+    const [sourcePlatformMap, setSourcePlatformMap] = useState(null);
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [newRepoName, setNewRepoName] = useState('');
     const [repoNameValidation, setRepoNameValidation] = useState({isValid: true, error: null});
@@ -63,13 +67,27 @@ export default function HomePage() {
         if (isAuth && regionReady) {
             fetchRepositories(currentPage);
         }
-    }, [isAuth, regionReady, currentPage, pageSize, accessFilter]);
+    }, [isAuth, regionReady, currentPage, pageSize, accessFilter, sourceFilter]);
+
+    const fetchSourcePlatforms = async () => {
+        try {
+            const response = await apiRequest('/api/github/source-platforms');
+            const data = await response.json();
+            if (data.success) setSourcePlatformMap(data.data.platforms || {});
+        } catch {
+            // 徽章是辅助信息，拿不到就静默没有
+        }
+    };
+
+    useEffect(() => {
+        if (isAuth && regionReady) fetchSourcePlatforms();
+    }, [isAuth, regionReady]);
 
     const fetchRepositories = async (page, search = searchKey) => {
         setLoading(true);
         setError("");
         try {
-            const response = await apiRequest(`/api/swr/repositories?page=${page}&pageSize=${pageSize}&access=${encodeURIComponent(accessFilter)}&searchKey=${encodeURIComponent(search)}`);
+            const response = await apiRequest(`/api/swr/repositories?page=${page}&pageSize=${pageSize}&access=${encodeURIComponent(accessFilter)}&source=${encodeURIComponent(sourceFilter)}&searchKey=${encodeURIComponent(search)}`);
             const data = await response.json();
             if (data.success) {
                 setRepositories(data);
@@ -169,6 +187,11 @@ export default function HomePage() {
     // 筛选变更：回第一页，由上面的 effect 统一发起请求（与 pageSize 同一模式）
     const handleAccessFilterChange = (e) => {
         setAccessFilter(e.target.value);
+        setCurrentPage(1);
+    };
+
+    const handleSourceFilterChange = (e) => {
+        setSourceFilter(e.target.value);
         setCurrentPage(1);
     };
 
@@ -448,6 +471,16 @@ export default function HomePage() {
                                     <option value="public">公开</option>
                                     <option value="private">私有</option>
                                 </select>
+                                <select
+                                    value={sourceFilter}
+                                    onChange={handleSourceFilterChange}
+                                    title="按转存来源平台筛选"
+                                    className="px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-blue-500 bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm"
+                                >
+                                    <option value="">全部来源</option>
+                                    <option value="docker.io">Docker Hub</option>
+                                    <option value="ghcr.io">GHCR</option>
+                                </select>
                                 <div className="relative">
                                     <input
                                         id="search-image"
@@ -585,6 +618,16 @@ export default function HomePage() {
                                                     >
                                                         {`${repo.namespace}/${repo.name}`}
                                                     </button>
+                                                    {(() => {
+                                                        const p = sourcePlatformMap && sourcePlatformMap[`${repo.namespace}/${repo.name}`];
+                                                        if (!p) return null;
+                                                        const label = p === 'docker.io' ? 'Docker Hub' : p === 'ghcr.io' ? 'GHCR' : '多来源';
+                                                        return (
+                                                            <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-300 align-middle whitespace-nowrap">
+                                                                {label}
+                                                            </span>
+                                                        );
+                                                    })()}
                                                 </td>
                                                 <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                                                     {repo.num_images}
