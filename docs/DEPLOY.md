@@ -49,15 +49,22 @@ node scripts/preflight.mjs # 机器上没有 pnpm？npm install 一样可以，�
 验收标准：最后输出"全部通过"。任何 ✗ 都按提示补齐后重跑。
 这一步会额外确认 Vercel 账号已连接 GitHub App（没连接会给出安装链接）。
 
-### 第 2 步：确认一个部署决策（唯一需要问用户的）
+### 第 2 步：确认两个部署决策（都要问用户）
 
-**站点访问控制（Vercel Authentication）开不开？**
+**① 站点访问控制（Vercel Authentication）开不开？**
 
 - 不开：知道网址的人都能访问。自用推荐——反正还有 ACCESS_KEY 挡着功能入口。
 - 开 `all`：打开站点要先登录 Vercel 账号（适合"不想让任何人看到"）。
 
 问完后传给脚本：`--sso none`（不开）或 `--sso all`（全开）。
 不传参数且无交互终端时，deploy.mjs 会拒绝执行并提示这一步。
+
+**② 自动更新开不开？**
+
+- 开：上游发新版本时，部署仓库每 6 小时自动同步并重部署（只同步已发布版本）→ `--auto-update on`
+- 关：以后手动更新（重跑 deploy.mjs）→ `--auto-update off`
+
+非交互不传参数时**默认关闭**——AI 别漏问。部署仓库是公开上游本身时（复用 origin 的情况），deploy 会自动跳过自动更新配置：开/关都会直接改公开仓库，绝不自动发生。
 
 ### 第 3 步：部署
 
@@ -107,7 +114,8 @@ Vercel 分配的站点域名（`<项目名>.vercel.app`，被占用时会自动�
 
 - 代理地址**因人而异**，脚本绝不写死。网络不通时，AI 应先问用户："你本机有代理吗？地址是多少？"（Clash 常见 `http://127.0.0.1:7890`，V2Ray 常见 `10809` 端口），然后用 `--proxy <地址>` 传入，或让用户写进环境变量 `HTTPS_PROXY`
 - 华为云检查用的是华为云官方 SDK，**不走 `--proxy` 封装**：SDK 请求 DNS/网络抖动失败时，换网络环境（切 Wi-Fi/热点）重跑即可。`NODE_USE_ENV_PROXY=1` 前缀可让 Node 原生 fetch 走系统代理（对 GitHub/Vercel 接口有效），对华为云 SDK 无效
-- 不同网络出口访问 Vercel API 可能拿到不同新鲜度的数据（边缘缓存）：**直连出口可能显示"未连接 GitHub App"而实际已装好**。preflight 已把该项降级为警告、不阻断；有疑问就用 `NODE_USE_ENV_PROXY=1` 重跑（请求走代理出口）或隔几分钟再验，deploy 后 verify 会最终确认
+- 不同网络出口访问 Vercel API 可能拿到不同新鲜度的数据（边缘缓存）：**直连出口可能显示"未连接 GitHub App"而实际已装好**。preflight 已把该项降级为警告、不阻断；有疑问就用 `NODE_USE_ENV_PROXY=1` 重跑（请求走代理出口）或隔几分钟再验
+- **100% 可靠的人工确认**（零网络依赖）：浏览器打开 https://github.com/settings/installations → 找到 Vercel → Configure → 看 Repository access 是否覆盖部署仓库。API 查询只是预警，**deploy + verify 本身才是最终确认**：部署构建若因仓库无权访问失败，deploy 会给出针对性排查指引
 
 ## 五、常用参数
 

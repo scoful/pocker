@@ -162,9 +162,10 @@ const originUrl = (() => {
     try { return runGit(['remote', 'get-url', 'origin']); } catch { return ''; }
 })();
 const originParts = originUrl.match(/[:\/]([^\/:]+)\/([^\/]+?)(?:\.git)?\/?$/i);
-if (originParts
+const originIsTarget = Boolean(originParts
     && originParts[1].toLowerCase() === gh.login.toLowerCase()
-    && originParts[2].replace(/\.git$/i, '').toLowerCase() === GITHUB_REPO.toLowerCase()) {
+    && originParts[2].replace(/\.git$/i, '').toLowerCase() === GITHUB_REPO.toLowerCase());
+if (originIsTarget) {
     warn(`目标仓库 ${gh.login}/${GITHUB_REPO} 就是本仓库的 origin（上游本身）。`
         + '继续的话 Vercel 会直接关联公开上游来部署，而不是私有拷贝。'
         + `想避免请加 --repo <别的名字>（同账号下仓库名不分公私，"${GITHUB_REPO}" 已被占用）`);
@@ -176,7 +177,9 @@ if (DRY) {
     console.log(`  2. 确保 Vercel 项目 ${VERCEL_PROJECT}（framework=nextjs，git=${gh.login}/${GITHUB_REPO}，sso=${sso ? sso.deploymentType : '无'}，环境变量 5 个）`);
     console.log('  3. 部署：优先等 push 触发的自动构建（等不到则显式触发），直到 READY');
     console.log('  4. 确保 GitHub 私有仓库 myDockerHub（中转仓库，工作流由网站首次转存时自动写）');
-    console.log(`  5. 自动更新工作流：${autoUpdateEnabled ? '写入用户仓库（上游发版每 6 小时自动同步）' : '移除仓库里的自动更新工作流（若存在），确保处于关闭状态'}`);
+    console.log(`  5. 自动更新工作流：${originIsTarget
+        ? '跳过（部署仓库是公开上游，写/删都会改公开仓库，不允许自动发生）'
+        : autoUpdateEnabled ? '写入用户仓库（上游发版每 6 小时自动同步）' : '移除仓库里的自动更新工作流（若存在），确保处于关闭状态'}`);
     process.exit(0);
 }
 
@@ -310,14 +313,24 @@ if (deployment) {
 
 step('等待部署完成（通常 2-5 分钟）');
 let lastState = '';
-const ready = await vWaitDeployment(VERCEL_TOKEN, teamId, deployment.id, {
-    onTick: (state) => {
-        if (state !== lastState) {
-            console.log(`  状态：${state}`);
-            lastState = state;
+let ready;
+try {
+    ready = await vWaitDeployment(VERCEL_TOKEN, teamId, deployment.id, {
+        onTick: (state) => {
+            if (state !== lastState) {
+                console.log(`  状态：${state}`);
+                lastState = state;
+            }
         }
-    }
-});
+    });
+} catch (error) {
+    fail(error.message
+        + '\n排查顺序：\n'
+        + '  ① Vercel 控制台打开这次部署看构建日志，按日志里的具体报错处理\n'
+        + '  ② 构建日志是仓库拉取失败（repository not found / fatal...）≈ Vercel GitHub App 未安装或没覆盖这个仓库：\n'
+        + '     浏览器打开 https://github.com/settings/installations → Vercel → Configure，确认 Repository access 覆盖了部署仓库，处理完重跑同一命令');
+    process.exit(1);
+}
 const siteUrl = (ready.alias && ready.alias[0]) || ready.url;
 ok(`部署成功：${ready.url}`);
 if (ready.alias && ready.alias.length) ok(`访问地址：${ready.alias.slice(0, 3).join(' / ')}`);
@@ -341,7 +354,13 @@ if (!SKIP_TRANSFER) {
 
 // ---------- 7. 自动更新工作流（opt-in） ----------
 
-if (autoUpdateEnabled) {
+// 部署仓库是公开上游时，写/删工作流都是直接改公开仓库（曾因此把 chore 提交
+// 推到公开 master）——绝不自动发生，要用自动更新请换私有仓库部署
+if (originIsTarget) {
+    step('自动更新');
+    warn('部署仓库是公开上游本身，跳过自动更新配置（无论开或关都会直接改公开仓库）。'
+        + '要用自动更新：--repo 换一个私有仓库名重新部署');
+} else if (autoUpdateEnabled) {
     step('配置自动更新工作流');
     const workflowContent = readFileSync(path.join(repoRoot, '.github/workflows/auto-update.yml'), 'utf8');
     const result = await ghPutFile(GITHUB_TOKEN, gh.login, GITHUB_REPO, '.github/workflows/auto-update.yml', workflowContent, 'chore: 配置自动更新工作流');

@@ -140,6 +140,7 @@ if (!vercelUser) {
             warn('查询结果为空。两种可能：\n'
                 + '  ① 确实还没装 Vercel GitHub App——浏览器打开 https://github.com/apps/vercel/installations/new 安装（Repository access 选 All repositories）\n'
                 + '  ② 已装但 Vercel 边缘缓存没刷新（不同网络出口看到的数据不同）\n'
+                + '  人工确认（100% 可靠，零网络依赖）：https://github.com/settings/installations → Vercel → Configure → 看 Repository access\n'
                 + '  不阻断：deploy 后 verify 会最终确认。重试可换出口：NODE_USE_ENV_PROXY=1 前缀重跑本脚本');
         } else {
             ok(`已连接 ${items.length} 个 GitHub 命名空间：${items.map(i => i.slug || i.name).join(', ')}`);

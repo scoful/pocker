@@ -41,9 +41,12 @@ node scripts/preflight.mjs
 
 验收：输出"全部通过"。任何 ✗ 按提示补齐后重跑。
 
-### 3. 问用户一个决策
+### 3. 问用户两个决策（别漏问任何一个）
 
-站点访问控制（Vercel Authentication）：不开（知道网址即可访问，ACCESS_KEY 把守功能入口）还是开 `all`（访客需 Vercel 登录）？
+- **站点访问控制（Vercel Authentication）**：不开（知道网址即可访问，ACCESS_KEY 把守功能入口）还是开 `all`（访客需 Vercel 登录）？→ `--sso none/all`
+- **自动更新开不开**：开启后上游发新版本时，部署仓库每 6 小时自动同步并重部署（只同步已发布版本）→ `--auto-update on/off`。非交互不传时默认关闭——**别漏问**。
+
+> 部署仓库是公开上游本身时（AI 复用了 origin），deploy 会自动跳过自动更新配置——开/关都会直接改公开仓库，绝不自动发生。
 
 ### 4. 部署
 
