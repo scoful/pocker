@@ -18,10 +18,19 @@
 
 ## 快速开始
 
-### 部署
+### 方式一：交给 AI 自动部署（推荐）
 
-**方式一：交给 AI 自动部署（推荐）** — 想让 AI 帮你完成部署？先把仓库拉到本地，然后直接跟 AI 说：**帮我部署这个项目**。
-**方式二：手动 Vercel 一键部署** — 点击下方按钮在浏览器里完成，环境变量说明见下一步简化版本或[详细图文步骤在线文档](https://pocker-doc.vercel.app/)
+把仓库拉到本地，用你的 AI 编码工具（支持仓库内指引文件的都可以）打开这个目录，直接说：
+
+> **帮我部署这个项目**
+
+AI 会按仓库内置的 [SKILL.md](SKILL.md) 引导你准备凭据（GitHub Token、华为云 AK/SK、Vercel
+Token），自动完成环境体检 → 创建部署仓库与 Vercel 项目 → 上线 → 验收，全流程幂等、可随时重跑。
+AI 需要的网络参数、命名冲突、登录墙取舍这些坑都写在 [docs/DEPLOY.md](docs/DEPLOY.md) 里，照着走就行。
+
+### 方式二：手动 Vercel 一键部署
+
+点击下方按钮在浏览器里完成，环境变量说明见下一步简化版本或[详细图文步骤在线文档](https://pocker-doc.vercel.app/)
 
 [![](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fscoful%2Fpocker&env=ACCESS_KEY,GITHUB_TOKEN,HUAWEICLOUD_AK,HUAWEICLOUD_SK&envDescription=%E4%B8%8A%E9%9D%A2%E7%9A%84%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F%E8%8E%B7%E5%8F%96%E6%96%B9%E6%B3%95%E8%AF%B7%E7%9C%8B%E2%86%92&envLink=https%3A%2F%2Fpocker-doc.vercel.app%2FquickStart%2FstepTwo&project-name=pocker&repository-name=pocker)
 
