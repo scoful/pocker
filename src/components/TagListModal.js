@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import Modal from '@/components/Modal';
 import ConfirmModal from '@/components/ConfirmModal';
-import {SWR_CONSTANTS} from '@/utils/constants';
+import {SWR_CONSTANTS, SOURCE_PLATFORM_BADGES} from '@/utils/constants';
 import {apiRequest} from '@/utils/api';
 import {getEffectiveRegion} from '@/utils/currentRegion';
 
@@ -496,14 +496,13 @@ export default function TagListModal({isOpen, onClose, repoName, namespace}) {
                                                     {(() => {
                                                         const source = tagSources && tagSources[tag.Tag];
                                                         const url = buildSourceUrl(source);
-                                                        const platform = source
-                                                            ? (source.startsWith('ghcr.io') ? 'GHCR' : source.startsWith('docker.io') ? 'Docker Hub' : null)
-                                                            : null;
+                                                        // 源地址前缀 → 平台键（docker.io / ghcr.io），再取徽章配色
+                                                        const badge = source && SOURCE_PLATFORM_BADGES[source.split('/')[0]];
                                                         return (
                                                             <span className="inline-flex items-center gap-1.5">
-                                                                {platform && (
-                                                                    <span className="px-1.5 py-0.5 text-[10px] rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-300">
-                                                                        {platform}
+                                                                {badge && (
+                                                                    <span className={`px-1.5 py-0.5 text-[10px] rounded ${badge.className}`}>
+                                                                        {badge.label}
                                                                     </span>
                                                                 )}
                                                                 {url ? (

@@ -8,7 +8,7 @@ import CreateTagModal from '@/components/CreateTagModal';
 import {useTour} from '@/hooks/useTour';
 import {APP_CONFIG} from '@/config/version';
 import {apiRequest} from '@/utils/api';
-import {REGION_LOADING_HINT} from '@/utils/constants';
+import {REGION_LOADING_HINT, SOURCE_PLATFORM_BADGES} from '@/utils/constants';
 import {useRegion} from '@/utils/regionContext';
 import {validateRepositoryName, getValidationHint} from '@/utils/validation';
 
@@ -620,11 +620,11 @@ export default function HomePage() {
                                                     </button>
                                                     {(() => {
                                                         const p = sourcePlatformMap && sourcePlatformMap[`${repo.namespace}/${repo.name}`];
-                                                        if (!p) return null;
-                                                        const label = p === 'docker.io' ? 'Docker Hub' : p === 'ghcr.io' ? 'GHCR' : '多来源';
+                                                        const badge = p && SOURCE_PLATFORM_BADGES[p];
+                                                        if (!badge) return null;
                                                         return (
-                                                            <span className="ml-2 px-1.5 py-0.5 text-[10px] rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-300 align-middle whitespace-nowrap">
-                                                                {label}
+                                                            <span className={`ml-2 px-1.5 py-0.5 text-[10px] rounded align-middle whitespace-nowrap ${badge.className}`}>
+                                                                {badge.label}
                                                             </span>
                                                         );
                                                     })()}
