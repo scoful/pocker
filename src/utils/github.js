@@ -478,10 +478,12 @@ const getTransferSourceIndex = async () => {
             const match = /^转存 (.+) → (.+)$/.exec(run.display_title || '');
             if (!match) continue;
             const [, source, target] = match;
+            // 目标形如 registry/命名空间/仓库:标签，键取"命名空间/仓库"两段
             const lastSlash = target.lastIndexOf('/');
+            const prevSlash = lastSlash > 0 ? target.lastIndexOf('/', lastSlash - 1) : -1;
             const colon = target.lastIndexOf(':');
-            if (lastSlash < 0 || colon < lastSlash) continue;
-            const repoKey = target.slice(lastSlash + 1, colon);
+            if (prevSlash < 0 || colon < lastSlash) continue;
+            const repoKey = target.slice(prevSlash + 1, colon);
             const tag = target.slice(colon + 1);
             index[repoKey] = index[repoKey] || {};
             if (!index[repoKey][tag]) index[repoKey][tag] = source;
