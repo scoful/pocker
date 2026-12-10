@@ -97,6 +97,29 @@ export function ensureEnvLocal(key, value, file = '.env.local') {
     return true;
 }
 
+// 机器管理的键（DEPLOY_REPO）：无条件写成本次部署的真实值。
+// 与 ensureEnvLocal 的分工：那个尊重用户已填的值，只补空；这个用"脚本刚刚确定的事实"覆盖旧值——
+// 上一套部署留下的 DEPLOY_REPO 会让站点的自动更新开关去改错的仓库。返回 true 表示文件被改写
+export function setEnvLocal(key, value, file = '.env.local') {
+    const filePath = envFile(file);
+    let text = '';
+    try {
+        text = readFileSync(filePath, 'utf8');
+    } catch {
+        text = '';
+    }
+    const linePattern = envLinePattern(key);
+    const existing = text.match(linePattern);
+    if (existing) {
+        if (parseEnvValue(existing[2]) === value) return false;
+        writeFileSync(filePath, text.replace(linePattern, (_all, head) => `${head}${value}`), 'utf8');
+        return true;
+    }
+    if (text && !text.endsWith('\n')) text += '\n';
+    writeFileSync(filePath, `${text}${key}=${value}\n`, 'utf8');
+    return true;
+}
+
 // 站点登录密钥的取用规则。不变量：返回的 accessKey 一定"本地和 Vercel 都知道"。
 //   环境变量有值 → 用它；文件里有值（环境变量被显式置空的情况）→ 用文件里的；
 //   dry-run → 不生成不落盘；其余情况生成强随机值，并回读确认真的写进了 .env.local。
