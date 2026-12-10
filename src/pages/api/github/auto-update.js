@@ -97,6 +97,8 @@ const handler = async (req, res) => {
         });
     }
     const repoName = deployRepo[1];
+    const isUpstreamRepo = deployRepo[0].toLowerCase() === UPSTREAM_REPO.split('/')[0]
+        && repoName.toLowerCase() === UPSTREAM_REPO.split('/')[1];
 
     try {
         if (req.method === 'GET') {
@@ -109,6 +111,12 @@ const handler = async (req, res) => {
 
         // POST：切换开关
         const {enabled} = req.body || {};
+        if (isUpstreamRepo) {
+            return res.status(409).json({
+                success: false,
+                message: '部署仓库是公开上游 scoful/pocker，拒绝直接改动。请先部署到自己的独立仓库再配置自动更新'
+            });
+        }
 
         if (enabled === true) {
             const template = await fetchUpstreamTemplate();

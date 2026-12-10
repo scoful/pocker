@@ -14,14 +14,14 @@ node scripts/verify.mjs
 
 ## 一、人要做的事（一次性，约 15 分钟）
 
-AI 应先把这个链接给用户（图文步骤，代替口头转述）：**[环境变量获取图文步骤](https://pocker-doc.vercel.app/quickStart/stepTwo)**。要点如下，等用户备齐后继续。
+**第一句话先把图文指南发给用户**（这是必做步骤，不要只描述“去看文档”）：[环境变量获取图文步骤](https://pocker-doc.vercel.app/quickStart/stepTwo)。然后再说明需准备的变量；若用户问“这些值怎么获取”，回答开头仍先给该链接。
 
 | # | 要办什么 | 去哪办 | 注意 |
 |---|---|---|---|
 | 1 | 华为云 AK/SK | [IAM 控制台](https://console.huaweicloud.com/iam/)：建一个用户组，只授予 **SWR FullAccess**；在该组下建子用户，取 AK/SK | 权限多了不安全，少了区域识别会失败；SK 只在创建时显示一次 |
 | 2 | GitHub Token（classic） | [github.com/settings/tokens/new](https://github.com/settings/tokens/new)：勾 **repo** 和 **workflow**，有效期选永久 | 只勾 workflow 会导致创建仓库 403；fine-grained token 权限模型不同，建议 classic |
 | 3 | Vercel Token | [vercel.com/account/tokens](https://vercel.com/account/tokens) | API 部署的凭据。**Scope 选 Full Account**——选了某个具体项目会导致建项目/部署接口 403。只有账号下有多个团队时才需要在 `.env.local` 指定 `VERCEL_TEAM_ID`（单团队/个人账号自动识别） |
-| 4 | 安装 Vercel GitHub App | [github.com/apps/vercel/installations/new](https://github.com/apps/vercel/installations/new) | 它是 Vercel 发布在 GitHub 上的仓库集成（不是手机应用）：装上后 Vercel 才能收到你的 push 并自动部署。**Repository access 选 All repositories**——选了"仅部分仓库"又没把部署仓库加进去时，Vercel 看不到你的仓库，部署会报 `repo_not_found`。已装过则无需重复，preflight 会确认。装不了 GitHub App 的替代方案见"两种部署路径" |
+| 4 | 安装/检查 Vercel GitHub App | [安装入口](https://github.com/apps/vercel/installations/new) / [已安装应用设置](https://github.com/settings/installations) | 它是 Vercel 发布在 GitHub 上的仓库集成（不是手机应用）：装上后 Vercel 才能收到你的 push 并自动部署。**Repository access 选 All repositories**，或确认所选仓库包含部署仓库。预检 API 可能受网络/缓存影响，仅作提示；在 GitHub Settings → Vercel → Configure 检查授权范围，最终以 Vercel 是否能拉取并构建目标仓库为准。 |
 | 5 | （可选）`ACCESS_KEY` | 交给 AI 生成即可（`openssl rand -hex 32`） | 站点登录密钥；不提供则 deploy.mjs 自动生成并写入 `.env.local` |
 
 备齐后**不要把密钥发给 AI**——让 AI 跑 `node scripts/preflight.mjs --init-env` 生成 `.env.local` 模板（只补缺失的键，不覆盖已有值），然后你用编辑器自行填写：
@@ -47,7 +47,7 @@ node scripts/preflight.mjs # 机器上没有 pnpm？npm install 一样可以，�
 ```
 
 验收标准：最后输出"全部通过"。任何 ✗ 都按提示补齐后重跑。
-这一步会额外确认 Vercel 账号已连接 GitHub App（没连接会给出安装链接）。
+这一步会探测 Vercel GitHub 命名空间并给出提示；查询结果不作为安装与否的最终结论，授权范围可在 GitHub Settings → Vercel → Configure 查看。实际能否读取目标仓库以部署构建结果为准。
 
 ### 第 2 步：确认两个部署决策（都要问用户）
 
@@ -64,7 +64,7 @@ node scripts/preflight.mjs # 机器上没有 pnpm？npm install 一样可以，�
 - 开：上游发新版本时，部署仓库每 6 小时自动同步并重部署（只同步已发布版本）→ `--auto-update on`
 - 关：以后手动更新（重跑 deploy.mjs）→ `--auto-update off`
 
-非交互不传参数时**默认关闭**——AI 别漏问。部署仓库是公开上游本身时（复用 origin 的情况），deploy 会自动跳过自动更新配置：开/关都会直接改公开仓库，绝不自动发生。
+**必须问用户，且非交互下必须显式传参**：没有交互终端又没传 `--auto-update` 时，deploy.mjs 会报错退出，不再静默默认关闭。部署仓库是公开上游本身时（复用 origin 的情况），deploy 会自动跳过自动更新配置：开/关都会直接改公开仓库，绝不自动发生。
 
 ### 第 3 步：部署
 
@@ -114,7 +114,8 @@ Vercel 分配的站点域名（`<项目名>.vercel.app`，被占用时会自动�
 
 - 代理地址**因人而异**，脚本绝不写死。网络不通时，AI 应先问用户："你本机有代理吗？地址是多少？"（Clash 常见 `http://127.0.0.1:7890`，V2Ray 常见 `10809` 端口），然后用 `--proxy <地址>` 传入，或让用户写进环境变量 `HTTPS_PROXY`
 - 华为云检查用的是华为云官方 SDK，**不走 `--proxy` 封装**：SDK 请求 DNS/网络抖动失败时，换网络环境（切 Wi-Fi/热点）重跑即可。`NODE_USE_ENV_PROXY=1` 前缀可让 Node 原生 fetch 走系统代理（对 GitHub/Vercel 接口有效），对华为云 SDK 无效
-- 不同网络出口访问 Vercel API 可能拿到不同新鲜度的数据（边缘缓存）：**直连出口可能显示"未连接 GitHub App"而实际已装好**。preflight 已把该项降级为警告、不阻断；有疑问就用 `NODE_USE_ENV_PROXY=1` 重跑（请求走代理出口）或隔几分钟再验
+- Vercel 的 git-namespaces 响应是**顶层数组**（`id` 为数字），别按 `{items: []}` 解析——按错形状会永远读到空数组、把已连接误报成未连接（历史 bug，已修）。该接口不接受 `teamId` 参数
+- 仓库级授权用 `GET /v1/integrations/search-repo`（需要 `namespaceId` + `provider=github`）做正向探测：精确命中即说明 Vercel 能看到该仓库；**空结果可能是新建仓库的索引延迟，不能当作未授权结论**，所以只提示不阻断
 - **100% 可靠的人工确认**（零网络依赖）：浏览器打开 https://github.com/settings/installations → 找到 Vercel → Configure → 看 Repository access 是否覆盖部署仓库。API 查询只是预警，**deploy + verify 本身才是最终确认**：部署构建若因仓库无权访问失败，deploy 会给出针对性排查指引
 
 ## 五、常用参数
@@ -142,7 +143,7 @@ deploy.mjs 幂等：仓库已存在就重新推送 master，项目已存在就�
 
 ## 七、两种部署路径（为什么需要装 Vercel GitHub App）
 
-- **Git 联动（本指南默认）**：Vercel 项目关联 GitHub 仓库，push 到 master 自动部署。要求 Vercel GitHub App 已安装——这是唯一无法用 API 代办的浏览器操作，preflight 会探测并给出安装链接。
+- **Git 联动（本指南默认）**：Vercel 项目关联 GitHub 仓库，push 到 master 自动部署。要求 Vercel GitHub App 已安装——这是唯一无法用 API 代办的浏览器操作。预检的 API 查询只作提示（网络/缓存会造成假阴性），**最终以能否拉到仓库并构建成功为准**：deploy 会在创建仓库后用 repo 搜索做正向探测，构建失败时按上面 `repo_not_found` 一条排查。
 - **纯 API 上传（备选）**：`POST /v13/deployments` 直接上传文件部署，完全不依赖 GitHub App。但更新不再由 push 自动触发，需要另行设计触发机制。当前脚本未实现此路径；如果用户装不了 GitHub App，先按人工方式在 Vercel 控制台导入仓库。
 
 ## 八、故障排查
@@ -161,7 +162,7 @@ deploy.mjs 幂等：仓库已存在就重新推送 master，项目已存在就�
 
 ## 九、自动更新（opt-in）
 
-deploy.mjs 会询问是否开启（`--auto-update on|off`）。开启后写入 `.github/workflows/auto-update.yml` 到你的部署仓库：
+deploy.mjs 会询问是否开启（`--auto-update on|off`，非交互下必须显式传参）。开启后写入 `.github/workflows/auto-update.yml` 到你的部署仓库：
 
 - 每 6 小时对比上游 `version.js`，**只有上游发布新版本才动作**——未发布的 master 提交不会波及你的站点
 - 镜像式同步到上游 master 并 force push → Vercel 自动重新部署

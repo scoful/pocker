@@ -7,6 +7,8 @@
 // VERCEL_TOKEN 是本地部署脚本新增的要求：在 https://vercel.com/account/tokens 创建。
 import {loadEnv, parseArgs, setProxy, ghGetUser, vGetUser, vGetGitNamespaces, vResolveTeam, huaweiCheck, mask, ok, warn, fail} from './deploy-lib.mjs';
 
+const CREDENTIAL_GUIDE = 'https://pocker-doc.vercel.app/quickStart/stepTwo';
+
 loadEnv();
 const args = parseArgs(process.argv.slice(2));
 // 代理地址因人而异：网络不通时 AI 应问用户"你本机有代理吗？地址多少"，用 --proxy 传入
@@ -32,12 +34,12 @@ if (args['init-env']) {
     } else {
         let block;
         if (existing) {
-            block = ['', ...missing.flatMap(([k, c]) => [c, `${k}=`, ''])].join('\n');
+            block = ['', `# 获取步骤（先看图文指南）：${CREDENTIAL_GUIDE}`, ...missing.flatMap(([k, c]) => [c, `${k}=`, ''])].join('\n');
         } else {
             block = [
                 '# Pocker 部署凭据（本文件已被 .gitignore 忽略，不会提交）',
                 '# ⚠️ 密钥由你本人填写，不要发到 AI 对话里；填完重跑 node scripts/preflight.mjs 复检',
-                '# 图文步骤：https://pocker-doc.vercel.app/quickStart/stepTwo',
+                `# 获取步骤（先看图文指南）：${CREDENTIAL_GUIDE}`,
                 '',
                 ...missing.flatMap(([k, c]) => [c, `${k}=`, '']),
             ].join('\n');
@@ -46,6 +48,7 @@ if (args['init-env']) {
         const action = existing ? `追加 ${missing.length} 个待填键` : `生成模板（${missing.length} 个待填键）`;
         console.log(`已在 .env.local ${action}：${missing.map(([k]) => k).join(' / ')}`);
     }
+    console.log(`\n获取步骤（先看图文指南）：${CREDENTIAL_GUIDE}`);
     console.log('请用编辑器自行填写值（不要把密钥发到 AI 对话里），然后重跑：node scripts/preflight.mjs');
     process.exit(0);
 }
@@ -127,9 +130,9 @@ await check('Vercel Token（VERCEL_TOKEN）', async () => {
     }
 });
 
-// 4. Vercel GitHub App：git 联动部署依赖它。
-// 注意：Vercel 的 git 集成接口有边缘缓存，直连出口偶尔拿到旧数据（显示"未连接"，实际已装好）。
-// 该项只警告、不阻断——deploy.mjs 主流程不依赖它，部署后 verify 会最终确认
+// 4. Vercel GitHub 命名空间：仅作预检提示。
+// 注意：该接口响应是顶层数组（id 为数字），不能按 {items:[]} 解析——按错形状会永远读到空
+// 该项只警告、不阻断：仓库级授权最终以 deploy 的 search-repo 探测与真实构建结果为准
 console.log('\n[Vercel GitHub App 连接（git 联动部署的前提）]');
 if (!vercelUser) {
     warn('跳过：VERCEL_TOKEN 还没通过');
@@ -137,13 +140,11 @@ if (!vercelUser) {
     try {
         const items = await vGetGitNamespaces(process.env.VERCEL_TOKEN);
         if (!items.length) {
-            warn('查询结果为空。两种可能：\n'
-                + '  ① 确实还没装 Vercel GitHub App——浏览器打开 https://github.com/apps/vercel/installations/new 安装（Repository access 选 All repositories）\n'
-                + '  ② 已装但 Vercel 边缘缓存没刷新（不同网络出口看到的数据不同）\n'
-                + '  人工确认（100% 可靠，零网络依赖）：https://github.com/settings/installations → Vercel → Configure → 看 Repository access\n'
-                + '  不阻断：deploy 后 verify 会最终确认。重试可换出口：NODE_USE_ENV_PROXY=1 前缀重跑本脚本');
+            warn('Vercel 暂未列出 GitHub 命名空间。这不是安装失败结论：网络出口、授权索引或缓存都可能造成空结果。\n'
+                + '  如需人工核对：浏览器打开 https://github.com/settings/installations → Vercel → Configure → 检查 Repository access 是否覆盖部署仓库\n'
+                + '  不阻断：deploy 会创建/关联目标仓库并由构建结果最终验证；构建拉仓失败时会给出对应排查步骤。可稍后或换网络出口重跑预检');
         } else {
-            ok(`已连接 ${items.length} 个 GitHub 命名空间：${items.map(i => i.slug || i.name).join(', ')}`);
+            ok(`Vercel 返回 ${items.length} 个 GitHub 命名空间（不代表目标仓库已获授权）：${items.map(i => i.slug || i.name).join(', ')}`);
         }
     } catch (error) {
         warn(`查询失败（${error.message.split('\n')[0]}）。不阻断：deploy 后 verify 会最终确认`);

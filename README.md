@@ -26,7 +26,7 @@
 
 AI 会按仓库内置的 [SKILL.md](SKILL.md) 引导你准备凭据（GitHub Token、华为云 AK/SK、Vercel
 Token），自动完成环境体检 → 创建部署仓库与 Vercel 项目 → 上线 → 验收，全流程幂等、可随时重跑。
-AI 需要的网络参数、命名冲突、登录墙取舍这些坑都写在 [docs/DEPLOY.md](docs/DEPLOY.md) 里，照着走就行。
+获取凭据前先看[环境变量获取图文指南](https://pocker-doc.vercel.app/quickStart/stepTwo)；密钥只由你填写在本地 `.env.local`，不要发到 AI 对话里。网络参数、命名冲突、登录墙取舍等说明见 [docs/DEPLOY.md](docs/DEPLOY.md)。
 
 ### 方式二：手动 Vercel 一键部署
 

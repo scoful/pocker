@@ -256,9 +256,9 @@ export async function vResolveTeam(token, teamId) {
         + '请在 .env.local 写 VERCEL_TEAM_ID（团队 Settings → General → Team ID）');
 }
 
-// 列出账号上已连接的 git 集成（GitHub App 装没装，用它探测）。
+// 列出账号上已连接的 git 命名空间（仅作预检提示，不代表某个仓库已获授权）。
 // 注意：这个接口不接受 teamId/slug 参数（传了会 400），别画蛇添足。
-// 另外它偶发返回空列表（实测：同一秒内再查就有了），所以带重试
+// Vercel 文档响应是顶层数组；兼容包装对象以防旧响应格式。
 export async function vGetGitNamespaces(token, attempts = 3) {
     for (let i = 0; i < attempts; i++) {
         const res = await apiFetch('https://api.vercel.com/v1/integrations/git-namespaces?provider=github', {
@@ -268,11 +268,42 @@ export async function vGetGitNamespaces(token, attempts = 3) {
             throw new Error(`GET /v1/integrations/git-namespaces 失败（HTTP ${res.status}）`);
         }
         const data = await res.json();
-        const items = data.items || [];
+        // Vercel 文档示例为顶层数组；兼容旧响应包装 {items: []}，否则会把已连接误判为空
+        const items = Array.isArray(data) ? data : (data.items || []);
         if (items.length || i === attempts - 1) return items;
         await new Promise(resolve => setTimeout(resolve, 3000));
     }
     return [];
+}
+
+// 查询 Vercel 当前能否看到某个 GitHub 仓库。正向命中是有效证据；空结果可能是索引/缓存延迟，调用方不得据此阻断部署
+export async function vSearchGitRepository(token, namespace, owner, repository, teamId) {
+    if (!namespace || !namespace.id) return {found: false, reason: 'namespace_not_found', repos: []};
+    const params = new URLSearchParams({
+        provider: 'github',
+        namespaceId: String(namespace.id),
+        query: repository
+    });
+    if (namespace.installationId) params.set('installationId', String(namespace.installationId));
+    if (teamId) params.set('teamId', teamId);
+
+    const res = await apiFetch(`https://api.vercel.com/v1/integrations/search-repo?${params}`, {
+        headers: vHeaders(token)
+    });
+    if (!res.ok) throw new Error(`GET /v1/integrations/search-repo 失败（HTTP ${res.status}）`);
+    const data = await res.json();
+    const repos = Array.isArray(data) ? data : (data.repos || []);
+    const expected = `${owner}/${repository}`.toLowerCase();
+    const found = repos.some(repo => {
+        const slug = String(repo.slug || '').toLowerCase().replace(/\.git$/, '');
+        const namespaceName = String(repo.namespace || '').toLowerCase();
+        const repoOwner = String(repo.owner || '').toLowerCase();
+        const repoName = String(repo.name || '').toLowerCase();
+        return slug === expected
+            || `${namespaceName}/${repoName}` === expected
+            || `${repoOwner}/${repoName}` === expected;
+    });
+    return {found, repos};
 }
 
 export async function vGetProject(token, name, teamId) {

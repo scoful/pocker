@@ -13,7 +13,7 @@
 // 可选：--repo <代码仓库名>（默认 pocker）  --project <Vercel 项目名>（默认 pocker）
 //       --ref <git 引用>（部署哪个提交，默认 origin/master；--ref HEAD 部署当前分支）
 //       --proxy <代理地址>（网络直连失败时用，地址问用户要）
-//       --auto-update on|off（自动更新；不传则交互询问，非交互默认不开启）
+//       --auto-update on|off（自动更新；不传则交互询问，非交互必须显式选择）
 //       --skip-transfer（不建中转仓库）  --force（推送分叉时强制覆盖远端 master）
 //
 // ssoProtection 在部署过程中由 AI 向用户确认后传入：站点要不要"仅 Vercel 登录可见"。
@@ -27,7 +27,8 @@ import {
     loadEnv, parseArgs, setProxy, ensureEnvLocal, repoRoot, ok, warn, fail, mask,
     ghGetUser, ghGetRepo, ghCreateRepo, ghPutFile, ghDeleteFile,
     vGetUser, vResolveTeam, vGetProject, vCreateProject, vPatchProject, vUpsertEnv,
-    vDeployFromGit, vWaitDeployment, vListDeployments, normalizeSso, SSO_DEPLOYMENT_TYPES
+    vDeployFromGit, vWaitDeployment, vListDeployments, vGetGitNamespaces, vSearchGitRepository,
+    normalizeSso, SSO_DEPLOYMENT_TYPES
 } from './deploy-lib.mjs';
 
 loadEnv();
@@ -114,9 +115,8 @@ if (autoUpdateChoice === undefined || autoUpdateChoice === true) {
         rl.close();
         autoUpdateChoice = answer.trim() === '1' ? 'on' : 'off';
     } else {
-        // 非交互（AI 调用）：AI 应先向用户确认；没确认就按不开启处理（安全侧默认）
-        autoUpdateChoice = 'off';
-        console.log('未指定 --auto-update，自动更新不开启（需要时重跑 deploy 加 --auto-update on）');
+        fail('没有交互终端，也没有 --auto-update 参数。AI 必须先向用户确认是否开启自动更新，然后传 --auto-update on 或 --auto-update off');
+        process.exit(1);
     }
 } else if (autoUpdateChoice !== 'on' && autoUpdateChoice !== 'off') {
     fail(`--auto-update 取值不合法：${autoUpdateChoice}。可用：on / off`);
@@ -126,21 +126,24 @@ const autoUpdateEnabled = autoUpdateChoice === 'on';
 console.log(`自动更新：${autoUpdateEnabled ? '开启（上游发版后每 6 小时自动同步）' : '不开启'}`);
 
 // ---------- 2. ACCESS_KEY ----------
+// 安全约定：密钥值绝不打印到终端（会进 AI 会话日志）。真实部署只写 .env.local，
+// 由用户自己打开文件查看；dry-run 不生成、不写入、不显示
 
 let accessKey = process.env.ACCESS_KEY;
 let generatedKey = false;
-if (!accessKey) {
+if (!accessKey && !DRY) {
     accessKey = randomBytes(32).toString('hex');
     generatedKey = true;
-    if (!DRY) ensureEnvLocal('ACCESS_KEY', accessKey);
-    console.log(`已生成站点登录密钥并写入 .env.local：${accessKey}`);
-    console.log('（请保存好，登录网站时用）');
-} else {
+    ensureEnvLocal('ACCESS_KEY', accessKey);
+    console.log('已生成站点登录密钥并写入 .env.local（值不打印，请打开文件查看，登录网站时用）');
+} else if (accessKey) {
     console.log(`站点登录密钥：使用 .env.local 现有值（${mask(accessKey)}）`);
+} else {
+    console.log('站点登录密钥：dry-run 未生成（正式部署时会生成并写入 .env.local，不在终端显示）');
 }
 
 const envVars = [
-    {key: 'ACCESS_KEY', value: accessKey},
+    {key: 'ACCESS_KEY', value: accessKey || (DRY ? 'dry-run-placeholder' : '')},
     {key: 'GITHUB_TOKEN', value: GITHUB_TOKEN},
     {key: 'HUAWEICLOUD_AK', value: process.env.HUAWEICLOUD_AK || ''},
     {key: 'HUAWEICLOUD_SK', value: process.env.HUAWEICLOUD_SK || ''},
@@ -169,6 +172,21 @@ if (originIsTarget) {
     warn(`目标仓库 ${gh.login}/${GITHUB_REPO} 就是本仓库的 origin（上游本身）。`
         + '继续的话 Vercel 会直接关联公开上游来部署，而不是私有拷贝。'
         + `想避免请加 --repo <别的名字>（同账号下仓库名不分公私，"${GITHUB_REPO}" 已被占用）`);
+}
+
+const AUTO_UPDATE_FILE = '.github/workflows/auto-update.yml';
+// 开启自动更新要往部署仓库写这份工作流。任何 GitHub/Vercel 副作用发生前先确认
+// 本地有模板——否则会一路做到最后一步才报 ENOENT，白建一堆资源
+const willWriteAutoUpdate = autoUpdateEnabled && !originIsTarget;
+if (willWriteAutoUpdate) {
+    try {
+        readFileSync(path.join(repoRoot, AUTO_UPDATE_FILE), 'utf8');
+    } catch {
+        fail(`开启自动更新需要在本地找到 ${AUTO_UPDATE_FILE}，但当前 checkout 里没有。\n`
+            + '  解决：git fetch origin && git checkout origin/master -- .github/workflows/auto-update.yml（或重新完整 clone 最新 master）后重跑；\n'
+            + '  或者先不开启自动更新：--auto-update off');
+        process.exit(1);
+    }
 }
 
 if (DRY) {
@@ -216,6 +234,24 @@ try {
     }
 }
 
+// 浅克隆（git clone --depth=1）缺父提交对象，推送会被远端拒绝。
+// 推之前先把历史补全；这一步只补本地对象，不动远端
+const isShallow = (() => {
+    const result = spawnSync('git', ['rev-parse', '--is-shallow-repository'], {cwd: repoRoot, encoding: 'utf8'});
+    return result.status === 0 && result.stdout.trim() === 'true';
+})();
+if (isShallow) {
+    step('检测到浅克隆，补全 Git 历史（否则推送会被远端拒绝）');
+    const fetchAll = spawnSync('git', ['fetch', '--unshallow', 'origin'], {cwd: repoRoot, encoding: 'utf8'});
+    if (fetchAll.status !== 0) {
+        const message = [fetchAll.stdout, fetchAll.stderr].filter(Boolean).join('\n').trim();
+        fail(`补全历史失败：${message}\n`
+            + '  解决：删掉当前目录重新完整 clone（不要用 --depth），或手动执行 git fetch --unshallow origin 后重跑');
+        process.exit(1);
+    }
+    ok('历史已补全');
+}
+
 step(`推送 ${sourceRef.slice(0, 7)} → ${gh.login}/${GITHUB_REPO} 的 ${BRANCH} 分支`);
 const pushUrl = `https://x-access-token:${encodeURIComponent(GITHUB_TOKEN)}@github.com/${gh.login}/${GITHUB_REPO}.git`;
 const pushArgs = ['push', pushUrl, `${sourceRef}:refs/heads/${BRANCH}`];
@@ -226,6 +262,8 @@ if (pushed.status !== 0) {
     const message = [pushed.stdout, pushed.stderr].filter(Boolean).join('\n');
     if (!FORCE && /non-fast-forward|fetch first/i.test(message)) {
         fail(`远端 ${BRANCH} 与本地 origin/${BRANCH} 分叉了。确认要覆盖远端历史的话加 --force 重跑；否则先在 Vercel/GitHub 上处理旧仓库`);
+    } else if (/shallow update not allowed|shallow/i.test(message)) {
+        fail(`推送被拒：本地是浅克隆（缺父提交对象）。执行 git fetch --unshallow origin 后重跑本脚本`);
     } else {
         fail(`推送失败：\n${message}`);
     }
@@ -269,6 +307,30 @@ if (!project) {
         await vUpsertEnv(VERCEL_TOKEN, teamId, project.id, item);
     }
     ok('访问控制与环境变量已对齐（环境变量改动需要新部署才生效，下面会触发）');
+}
+
+// Vercel 能否看到这个仓库：正向命中即为有效证据（说明 GitHub App 已覆盖它）；
+// 空结果是索引/授权延迟，不能当"没装 App"的结论——所以这里只提示，不阻断。
+// 最终裁决交给下面的真实构建：Vercel 拉不到仓库会在构建阶段明确失败
+try {
+    const namespaces = await vGetGitNamespaces(VERCEL_TOKEN);
+    const ns = namespaces.find(item => String(item.slug || item.name || '').toLowerCase() === gh.login.toLowerCase());
+    if (!ns) {
+        warn('Vercel 未返回你的 GitHub 命名空间——如果这里是首次部署且从没装过 Vercel GitHub App，'
+            + '浏览器打开 https://github.com/apps/vercel/installations/new 安装（Repository access 选 All repositories）。'
+            + '也可能是查询延迟，不阻断，继续部署由构建结果验证');
+    } else {
+        const probe = await vSearchGitRepository(VERCEL_TOKEN, ns, gh.login, GITHUB_REPO, teamId);
+        if (probe.found) {
+            ok(`Vercel 已能访问仓库 ${gh.login}/${GITHUB_REPO}（GitHub App 授权正常）`);
+        } else {
+            warn(`Vercel 暂未列出仓库 ${gh.login}/${GITHUB_REPO}。若构建阶段报仓库拉取失败，'
+                + '打开 https://github.com/settings/installations → Vercel → Configure，确认 Repository access 覆盖该仓库。'
+                + '也可能是索引延迟，不阻断，继续部署`);
+        }
+    }
+} catch (error) {
+    warn(`仓库访问预检查询失败（${error.message.split('\n')[0]}）。不阻断，由构建结果验证`);
 }
 
 const productionBranch = (project.link || {}).productionBranch;
@@ -362,8 +424,8 @@ if (originIsTarget) {
         + '要用自动更新：--repo 换一个私有仓库名重新部署');
 } else if (autoUpdateEnabled) {
     step('配置自动更新工作流');
-    const workflowContent = readFileSync(path.join(repoRoot, '.github/workflows/auto-update.yml'), 'utf8');
-    const result = await ghPutFile(GITHUB_TOKEN, gh.login, GITHUB_REPO, '.github/workflows/auto-update.yml', workflowContent, 'chore: 配置自动更新工作流');
+    const workflowContent = readFileSync(path.join(repoRoot, AUTO_UPDATE_FILE), 'utf8');
+    const result = await ghPutFile(GITHUB_TOKEN, gh.login, GITHUB_REPO, AUTO_UPDATE_FILE, workflowContent, 'chore: 配置自动更新工作流');
     ok(result.updated
         ? '已写入（上游发版后每 6 小时自动同步到本仓库 master 并触发部署；可在仓库 Actions 里禁用）'
         : '已是最新，无需改动');
@@ -380,7 +442,7 @@ if (originIsTarget) {
 
 console.log('\n========== 部署完成 ==========');
 console.log(`站点地址：${siteUrl}`);
-console.log(`登录密钥：${generatedKey ? accessKey + '（刚生成，已写入 .env.local）' : '使用你 .env.local 里的 ACCESS_KEY'}`);
+console.log(`登录密钥：${generatedKey ? '本次新生成，已写入本地 .env.local（值不在终端显示，请打开文件查看）' : '使用你 .env.local 里的 ACCESS_KEY'}`);
 if (sso) {
     console.log('访问控制已开启：普通访客要 Vercel 登录才能看到站点。verify.mjs 会生成"自动化绕过"密钥照常自动验证');
 }

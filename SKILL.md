@@ -21,7 +21,7 @@ description: Deploy the Pocker project (a self-hosted Docker registry UI on Verc
 
 ### 1. 引导用户备齐凭据（唯一的人工环节）
 
-先跑 `node scripts/preflight.mjs --init-env` 生成 `.env.local` 模板（只补缺失键，不覆盖已有值），让用户**自己编辑填写**——密钥绝不能进对话。每项的图文步骤给这个链接：https://pocker-doc.vercel.app/quickStart/stepTwo
+**先把获取环境变量的图文指南发给用户**（这是必做步骤，不能只说“去看文档”）：https://pocker-doc.vercel.app/quickStart/stepTwo。然后跑 `node scripts/preflight.mjs --init-env` 生成 `.env.local` 模板（只补缺失键，不覆盖已有值），让用户**自己编辑填写**——密钥绝不能进对话。若用户问“这些值怎么获取”，回答第一行仍先给这个链接，再补充简要说明。
 
 | 凭据 | 要点 |
 |---|---|
@@ -44,7 +44,7 @@ node scripts/preflight.mjs
 ### 3. 问用户两个决策（别漏问任何一个）
 
 - **站点访问控制（Vercel Authentication）**：不开（知道网址即可访问，ACCESS_KEY 把守功能入口）还是开 `all`（访客需 Vercel 登录）？→ `--sso none/all`
-- **自动更新开不开**：开启后上游发新版本时，部署仓库每 6 小时自动同步并重部署（只同步已发布版本）→ `--auto-update on/off`。非交互不传时默认关闭——**别漏问**。
+- **自动更新开不开**：开启后上游发新版本时，部署仓库每 6 小时自动同步并重部署（只同步已发布版本）→ `--auto-update on/off`。**必须问，且非交互下必须显式传参**：不传脚本会直接报错退出，不会静默落默认值。
 
 > 部署仓库是公开上游本身时（AI 复用了 origin），deploy 会自动跳过自动更新配置——开/关都会直接改公开仓库，绝不自动发生。
 
