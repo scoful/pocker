@@ -18,13 +18,12 @@
 //
 // ssoProtection 在部署过程中由 AI 向用户确认后传入：站点要不要"仅 Vercel 登录可见"。
 import {spawnSync} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import readline from 'node:readline/promises';
 import {stdin as input, stdout as output} from 'node:process';
 import path from 'node:path';
 import {
-    loadEnv, parseArgs, setProxy, ensureEnvLocal, repoRoot, ok, warn, fail, mask,
+    loadEnv, parseArgs, setProxy, ensureEnvLocal, resolveAccessKey, repoRoot, ok, warn, fail, mask,
     ghGetUser, ghGetRepo, ghCreateRepo, ghPutFile, ghDeleteFile,
     vGetUser, vResolveTeam, vGetProject, vCreateProject, vPatchProject, vUpsertEnv,
     vDeployFromGit, vWaitDeployment, vListDeployments, vGetGitNamespaces, vSearchGitRepository,
@@ -127,14 +126,19 @@ console.log(`自动更新：${autoUpdateEnabled ? '开启（上游发版后每 6
 
 // ---------- 2. ACCESS_KEY ----------
 // 安全约定：密钥值绝不打印到终端（会进 AI 会话日志）。真实部署只写 .env.local，
-// 由用户自己打开文件查看；dry-run 不生成、不写入、不显示
+// 由用户自己打开文件查看；dry-run 不生成、不写入、不显示。
+// resolveAccessKey 保证"生成的值一定落盘了"：空占位行（模板里的 `ACCESS_KEY=`）会被填上，
+// 回读不一致就直接退出——绝不在 Vercel 上留下一个本地查不到的值（那样站点等于被锁死）
 
-let accessKey = process.env.ACCESS_KEY;
+let accessKey = '';
 let generatedKey = false;
-if (!accessKey && !DRY) {
-    accessKey = randomBytes(32).toString('hex');
-    generatedKey = true;
-    ensureEnvLocal('ACCESS_KEY', accessKey);
+try {
+    ({accessKey, generated: generatedKey} = resolveAccessKey({dryRun: DRY}));
+} catch (error) {
+    fail(error.message);
+    process.exit(1);
+}
+if (generatedKey) {
     console.log('已生成站点登录密钥并写入 .env.local（值不打印，请打开文件查看，登录网站时用）');
 } else if (accessKey) {
     console.log(`站点登录密钥：使用 .env.local 现有值（${mask(accessKey)}）`);

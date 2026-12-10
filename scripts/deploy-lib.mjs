@@ -1,6 +1,7 @@
 // preflight / deploy / verify 三个脚本共用的小工具库。
 // 刻意不引任何依赖：env 解析手写，HTTP 用 fetch（Node 18+ 自带）。
 import {readFileSync, writeFileSync} from 'node:fs';
+import {randomBytes} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 
@@ -52,21 +53,70 @@ export const fail = (msg) => {
 
 export const mask = (value) => (value ? `${String(value).slice(0, 4)}****` : '(空)');
 
-// 把缺失的键补进 .env.local（已存在就不动）。deploy.mjs 自动生成 ACCESS_KEY 后用它落盘
+// .env 行解析：与 loadEnv 保持一致（行首允许 BOM/空格/export；值去掉尾部注释和成对引号）
+const envLinePattern = (key) => new RegExp(`^(\\ufeff?[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=)(.*)$`, 'm');
+const parseEnvValue = (raw) => (raw || '').split(/\s+#/)[0].trim().replace(/^["']|["']$/g, '');
+const envFile = (file) => (path.isAbsolute(file) ? file : path.join(repoRoot, file));
+
+// 读 .env.local 里某个键的当前值（行不存在或值为空都返回 undefined）。
+// 用途：落盘后回读校验，确保"脚本里的值"和"文件里的值"是同一个
+export function readEnvLocalValue(key, file = '.env.local') {
+    let text = '';
+    try {
+        text = readFileSync(envFile(file), 'utf8');
+    } catch {
+        return undefined;
+    }
+    const m = text.match(envLinePattern(key));
+    return m ? (parseEnvValue(m[2]) || undefined) : undefined;
+}
+
+// 把键补进 .env.local。两种"缺"都算缺：整行不存在，或存在但值为空——
+// preflight --init-env 生成的正是 `KEY=` 这种占位行，只判"行存在"会把它误当成"已配置"
+// （历史 bug：生成的 ACCESS_KEY 因此既没落盘也没打印，Vercel 上留了个谁也不知道的值）。
+// 已有非空值一律不动：尊重用户填的值。返回 true 表示文件被改写
 export function ensureEnvLocal(key, value, file = '.env.local') {
-    const filePath = path.join(repoRoot, file);
+    const filePath = envFile(file);
     let text = '';
     try {
         text = readFileSync(filePath, 'utf8');
     } catch {
         text = '';
     }
-    const linePattern = new RegExp(`^\\s*(?:export\\s+)?${key}\\s*=`, 'm');
-    if (linePattern.test(text)) return false;
+    const linePattern = envLinePattern(key);
+    const existing = text.match(linePattern);
+    if (existing) {
+        if (parseEnvValue(existing[2])) return false;
+        // 就地把空的占位行填上，保留注释与原有顺序（替换函数写法，避免值里的 $ 被当成替换模式）
+        writeFileSync(filePath, text.replace(linePattern, (_all, head) => `${head}${value}`), 'utf8');
+        return true;
+    }
     if (text && !text.endsWith('\n')) text += '\n';
     text += `${key}=${value}\n`;
     writeFileSync(filePath, text, 'utf8');
     return true;
+}
+
+// 站点登录密钥的取用规则。不变量：返回的 accessKey 一定"本地和 Vercel 都知道"。
+//   环境变量有值 → 用它；文件里有值（环境变量被显式置空的情况）→ 用文件里的；
+//   dry-run → 不生成不落盘；其余情况生成强随机值，并回读确认真的写进了 .env.local。
+// 回读校验不是多余的：密钥不打印到终端，一旦本地没留下它，Vercel 上就是个谁也不知道的值
+// （站点等于被锁死）。宁可这里直接失败，也不要做出那样一个部署
+export function resolveAccessKey({dryRun = false, secret} = {}) {
+    if (process.env.ACCESS_KEY) return {accessKey: process.env.ACCESS_KEY, generated: false};
+    const onDisk = readEnvLocalValue('ACCESS_KEY');
+    if (onDisk) return {accessKey: onDisk, generated: false};
+    if (dryRun) return {accessKey: '', generated: false};
+
+    const accessKey = secret || randomBytes(32).toString('hex');
+    ensureEnvLocal('ACCESS_KEY', accessKey);
+    if (readEnvLocalValue('ACCESS_KEY') !== accessKey) {
+        throw new Error('生成的 ACCESS_KEY 没能写进 .env.local。密钥不打印到终端，'
+            + '为避免在 Vercel 上留下一个谁也不知道的值，这里直接停止。\n'
+            + '  处理：打开 .env.local，删掉 ACCESS_KEY 那一行（或把值清空）后重跑本脚本；\n'
+            + '  顺带确认该文件不是只读、路径可写');
+    }
+    return {accessKey, generated: true};
 }
 
 // ---------- GitHub ----------

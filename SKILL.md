@@ -28,9 +28,9 @@ description: Deploy the Pocker project (a self-hosted Docker registry UI on Verc
 | `HUAWEICLOUD_AK/SK` | 子用户只授 SWR FullAccess；SK 只在创建时显示一次 |
 | `GITHUB_TOKEN` | classic，勾 `repo` + `workflow`，建议永久 |
 | `VERCEL_TOKEN` | Scope 选 **Full Account**（选具体项目会导致建项目/部署 403），建议不过期 |
-| `ACCESS_KEY` | 可留空，deploy.mjs 会生成强随机值 |
+| `ACCESS_KEY` | 可留空，deploy.mjs 会生成强随机值并**填入 `.env.local` 那一行**（模板里的空占位行 `ACCESS_KEY=` 同样会被填上，不用手改） |
 
-用户填完 → preflight 复检。另有一个浏览器动作：安装 Vercel GitHub App（preflight 给链接；该项是警告不阻断——Vercel 边缘缓存可能误报"未连接"，实际已装好）。
+用户填完 → preflight 复检。另有一个浏览器动作：安装 Vercel GitHub App（preflight 给链接；该项只警告不阻断——接口查询受网络/索引延迟影响可能漏报，**"未连接"不是结论**，最终以 deploy 的仓库探测和真实构建结果为准；人工核对在 GitHub Settings → Vercel → Configure）。
 
 ### 2. 体检
 
@@ -67,7 +67,7 @@ node scripts/verify.mjs --url <站点地址> --repo <仓库名>
 
 ### 6. 交付
 
-告诉用户：站点地址、ACCESS_KEY（若为新生成）、以及"首次转存时网站会自动写入中转工作流与 Secrets，无需手动配置"。
+告诉用户：站点地址、`ACCESS_KEY` 在 `.env.local` 的哪一行（**不要把值打印到对话里**，让用户自己打开文件看）、以及"首次转存时网站会自动写入中转工作流与 Secrets，无需手动配置"。
 
 ## 更新已有部署
 

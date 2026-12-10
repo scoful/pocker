@@ -133,7 +133,9 @@ if (!siteUrl) {
     });
 
     await check('登录接口（/api/verify-key）', async () => {
-        if (!ACCESS_KEY) throw new Error('本地 .env.local 里没有 ACCESS_KEY，没法验证登录');
+        if (!ACCESS_KEY) throw new Error('本地 .env.local 里没有 ACCESS_KEY，没法验证登录。\n'
+            + '  ↳ 跑一次 node scripts/deploy.mjs：它会生成密钥写进 .env.local 并把同一个值推到 Vercel；\n'
+            + '  ↳ 模板里留下的空行 `ACCESS_KEY=` 也会被自动填入，不用手改');
         const res = await apiFetch(`${base}/api/verify-key`, {
             method: 'POST',
             headers: {'Content-Type': 'application/json', ...siteHeaders},
@@ -142,11 +144,14 @@ if (!siteUrl) {
         });
         const data = await res.json().catch(() => ({}));
         if (res.status === 429) throw new Error('被限流了（429），稍后再试');
-        if (!data.success) throw new Error(`登录失败：HTTP ${res.status} ${data.message || ''}。检查 Vercel 环境变量里的 ACCESS_KEY 是否与本地一致（改过环境变量要重新部署）`);
+        if (!data.success) throw new Error(`登录失败：HTTP ${res.status} ${data.message || ''}。`
+            + '本地与 Vercel 上的 ACCESS_KEY 不一致：重跑 node scripts/deploy.mjs 会用本地值覆盖 Vercel（改过环境变量必须重新部署）');
         ok(`ACCESS_KEY ${mask(ACCESS_KEY)} 验证通过${data.keyWarning ? '（密钥强度提醒：' + data.keyWarning + '）' : ''}`);
     });
 
     await check('区域识别（/api/swr/regions，验证 AK/SK 在生产环境可用）', async () => {
+        // 本地没有密钥时直接说清楚，别让一个 401 冒充成"AK/SK 有问题"
+        if (!ACCESS_KEY) throw new Error('本地 .env.local 里没有 ACCESS_KEY，请求会以未授权被拒（401），先把密钥补上再验证');
         const res = await apiFetch(`${base}/api/swr/regions?budget=30000`, {
             headers: {'x-access-key': ACCESS_KEY, 'x-region': '', ...siteHeaders},
             signal: AbortSignal.timeout(120000)

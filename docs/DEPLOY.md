@@ -22,7 +22,7 @@ node scripts/verify.mjs
 | 2 | GitHub Token（classic） | [github.com/settings/tokens/new](https://github.com/settings/tokens/new)：勾 **repo** 和 **workflow**，有效期选永久 | 只勾 workflow 会导致创建仓库 403；fine-grained token 权限模型不同，建议 classic |
 | 3 | Vercel Token | [vercel.com/account/tokens](https://vercel.com/account/tokens) | API 部署的凭据。**Scope 选 Full Account**——选了某个具体项目会导致建项目/部署接口 403。只有账号下有多个团队时才需要在 `.env.local` 指定 `VERCEL_TEAM_ID`（单团队/个人账号自动识别） |
 | 4 | 安装/检查 Vercel GitHub App | [安装入口](https://github.com/apps/vercel/installations/new) / [已安装应用设置](https://github.com/settings/installations) | 它是 Vercel 发布在 GitHub 上的仓库集成（不是手机应用）：装上后 Vercel 才能收到你的 push 并自动部署。**Repository access 选 All repositories**，或确认所选仓库包含部署仓库。预检 API 可能受网络/缓存影响，仅作提示；在 GitHub Settings → Vercel → Configure 检查授权范围，最终以 Vercel 是否能拉取并构建目标仓库为准。 |
-| 5 | （可选）`ACCESS_KEY` | 交给 AI 生成即可（`openssl rand -hex 32`） | 站点登录密钥；不提供则 deploy.mjs 自动生成并写入 `.env.local` |
+| 5 | （可选）`ACCESS_KEY` | 交给 AI 生成即可（`openssl rand -hex 32`） | 站点登录密钥；不提供（含模板里的空行 `ACCESS_KEY=`）则 deploy.mjs 自动生成并**填入那一行** |
 
 备齐后**不要把密钥发给 AI**——让 AI 跑 `node scripts/preflight.mjs --init-env` 生成 `.env.local` 模板（只补缺失的键，不覆盖已有值），然后你用编辑器自行填写：
 
@@ -155,7 +155,7 @@ deploy.mjs 幂等：仓库已存在就重新推送 master，项目已存在就�
 | 创建 Vercel 项目报 `repo_not_found` | Vercel 侧没拿到你仓库的授权：打开 github.com/settings/installations → Vercel → Configure，把 Repository access 改成 All repositories 并 Save（若页面出现"Review request"权限更新提示，一并批准），然后重跑 deploy |
 | 直连超时 / 网络错误 | 问用户是否有代理及地址，用 `--proxy <地址>` 重跑（详见"网络与代理"） |
 | 打开站点跳到 Vercel 登录页 | 部署时开了 `--sso`；用 Vercel 账号登录即可，或重新 deploy 时选不开启 |
-| verify 报登录失败 | Vercel 上的 ACCESS_KEY 和本地不一致（改过环境变量必须重新部署） |
+| verify 报登录失败 / 两项 401 | 本地与 Vercel 上的 ACCESS_KEY 不一致（改过环境变量必须重新部署）。**跑过 `deploy.mjs` 会自动对齐**：它用本地值覆盖 Vercel。若本地是空行请重跑 deploy.mjs——空占位行会被填入生成值（历史 bug：只判"行存在"导致生成的值既不落盘也不打印，Vercel 上留了个谁也不知道的值，站点等于锁死；已修） |
 | verify 报区域识别失败 | 华为云子用户权限不是 SWR FullAccess，或 AK/SK 写错；对照第一节第 1 条 |
 | 部署分支不对 / 更新不生效 | Vercel 的 Production Branch 不是 master，Settings → Git 改回 master |
 | 转存镜像失败 | 先看网站《构建日志》里的工作流输出；多数是源镜像地址写错或目标仓库不存在（先在网站里创建镜像仓库） |
