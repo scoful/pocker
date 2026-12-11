@@ -47,7 +47,7 @@ const writeRegionCache = (payload) => {
 export default function Navigation() {
     const router = useRouter();
     const {isDark, toggleTheme} = useTheme();
-    const {needsUpdate} = useVersionCheck();
+    const versionCheck = useVersionCheck();
     // 区域由 RegionProvider 统一持有：初值是它从 localStorage 恢复的，
     // 换区域时由它递增 regionVersion 驱动页面重新取数
     const {region: currentRegion, switchRegion, previewRegion} = useRegion();
@@ -341,7 +341,12 @@ export default function Navigation() {
                     </div>
                 </div>
             </nav>
-            <UpdateNotification show={needsUpdate}/>
+            <UpdateNotification
+                show={versionCheck.needsUpdate}
+                currentVersion={versionCheck.currentVersion}
+                latestVersion={versionCheck.latestVersion}
+                autoUpdate={versionCheck.autoUpdate}
+            />
         </>
     );
 } 

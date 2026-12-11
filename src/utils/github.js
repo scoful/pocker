@@ -651,3 +651,114 @@ export const getLatestTag = async () => {
         throw error;
     }
 }
+
+// ---------- 自动更新（部署仓库里的镜像同步工作流） ----------
+// 部署代码仓库由 deploy.mjs 写进环境变量 DEPLOY_REPO。旧版部署没有这个值，
+// 站点就既不能开关自动更新，也不能"立即更新"（接口回 configured:false）
+export const AUTO_UPDATE_FILE = '.github/workflows/auto-update.yml';
+const UPSTREAM_REPO = 'scoful/pocker';
+// 与 deploy.mjs 的分支约定一致：部署远端永远叫 master
+const AUTO_UPDATE_BRANCH = 'master';
+// 尚未结束的运行状态：用来防止连点两次触发两遍同步
+const RUN_ACTIVE_STATUSES = new Set(['queued', 'requested', 'waiting', 'pending', 'in_progress']);
+
+export const getDeployRepo = () => {
+    const repo = process.env.DEPLOY_REPO || '';
+    if (!repo || !repo.includes('/')) return null;
+    return repo.split('/');
+};
+
+// 公开上游本身不是"某人的部署副本"：它的工作流是给副本用的（工作流里也有同样的自检）
+export const isUpstreamDeployRepo = (deployRepo) => Boolean(deployRepo
+    && deployRepo[0].toLowerCase() === UPSTREAM_REPO.split('/')[0]
+    && deployRepo[1].toLowerCase() === UPSTREAM_REPO.split('/')[1]);
+
+const ghJson = async (path, options = {}) => {
+    const response = await fetch(`https://api.github.com${path}`, {
+        ...options,
+        headers: {
+            'Authorization': `Bearer ${GITHUB_TOKEN}`,
+            'Accept': 'application/vnd.github.v3+json',
+            ...(options.body ? {'Content-Type': 'application/json'} : {})
+        }
+    });
+    // dispatch 成功返回 204，没有响应体
+    const data = response.status === 204 ? null : await response.json().catch(() => null);
+    return {ok: response.ok, status: response.status, data};
+};
+
+const toRun = (run) => (run ? {
+    id: run.id,
+    status: run.status,
+    conclusion: run.conclusion,
+    url: run.html_url,
+    createdAt: run.created_at
+} : null);
+
+// 读部署仓库里自动更新工作流的注册情况 + 最近一次手动触发的运行。
+// 用 actions/workflows 列表而不是 contents 接口：一次请求同时拿到"是否存在"、
+// 数字 id（dispatch 要用）和状态（active / disabled_manually）
+export const getAutoUpdateState = async (repoName) => {
+    const username = await getUsername();
+    const workflows = await ghJson(`/repos/${username}/${repoName}/actions/workflows?per_page=100`);
+    // 该接口回的是 {total_count, workflows: [...]}（不是顶层数组）。
+    // 兼容旧写法：按错形状解析会永远读到空，把"已开启"误判成"没开启"——踩过一次的坑
+    const list = Array.isArray(workflows.data)
+        ? workflows.data
+        : ((workflows.data && workflows.data.workflows) || []);
+    const workflow = list.find(item => item.path === AUTO_UPDATE_FILE);
+    if (!workflow) return {exists: false, workflowId: null, workflowState: null, run: null};
+
+    const runs = await ghJson(`/repos/${username}/${repoName}/actions/workflows/${workflow.id}/runs?event=workflow_dispatch&per_page=1`);
+    return {
+        exists: true,
+        workflowId: workflow.id,
+        workflowState: workflow.state,
+        run: toRun(((runs.data && runs.data.workflow_runs) || [])[0])
+    };
+};
+
+// 站点上的"立即更新"：触发部署仓库里的自动更新工作流。
+// 为什么需要它：GitHub 的 schedule 是 best-effort，高峰期会延迟甚至整次丢掉触发
+// （实测有部署仓库十几个小时一次都没跑），而 workflow_dispatch 走 API 立即入队。
+// dispatch 只回 204、不返回运行 id，所以触发后再读一次运行列表捞新那条（捞不到不影响触发成功）
+export const triggerAutoUpdate = async (repoName) => {
+    const before = await getAutoUpdateState(repoName);
+    if (!before.exists) {
+        return {ok: false, code: 'not_enabled', message: '部署仓库里没有自动更新工作流，请先在《GitHub 配置》页开启自动更新'};
+    }
+    if (before.run && RUN_ACTIVE_STATUSES.has(before.run.status)) {
+        return {ok: false, code: 'in_progress', message: '上一次同步还在进行中，等它跑完再试', run: before.run};
+    }
+
+    const username = await getUsername();
+    const dispatch = await ghJson(`/repos/${username}/${repoName}/actions/workflows/${before.workflowId}/dispatches`, {
+        method: 'POST',
+        body: JSON.stringify({ref: AUTO_UPDATE_BRANCH})
+    });
+
+    if (!dispatch.ok) {
+        // 把 GitHub 的状态码翻成用户能动手的原因，不要只报"失败了"
+        if (dispatch.status === 403) {
+            return {ok: false, code: 'forbidden', message: 'GitHub Token 权限不足：需要在 token 上勾选 workflow 权限后才能手动触发'};
+        }
+        if (dispatch.status === 404) {
+            return {ok: false, code: 'not_found', message: '工作流不在 master 分支上，或该仓库的 Actions 被禁用'};
+        }
+        if (dispatch.status === 422) {
+            return {ok: false, code: 'bad_ref', message: '部署仓库没有 master 分支（与部署约定不一致）'};
+        }
+        return {ok: false, code: 'dispatch_failed', message: `触发失败：GitHub 返回 HTTP ${dispatch.status}`};
+    }
+
+    const after = await getAutoUpdateState(repoName);
+    const previousRunId = before.run ? before.run.id : null;
+    const isNewRun = after.run && after.run.id !== previousRunId;
+    return {
+        ok: true,
+        code: 'triggered',
+        message: '已触发同步',
+        run: isNewRun ? after.run : null,
+        previousRunId
+    };
+}

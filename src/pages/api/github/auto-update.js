@@ -1,16 +1,5 @@
 import {withAuth} from '@/utils/withAuth';
-import {checkWorkflowFile, writeWorkflowFile, deleteWorkflowFile} from '@/utils/github';
-
-const AUTO_UPDATE_FILE = '.github/workflows/auto-update.yml';
-const UPSTREAM_REPO = 'scoful/pocker';
-
-// 读取部署代码仓库的 owner/name。由 deploy.mjs 写入环境变量（旧版部署没有它）。
-// 自动更新工作流在代码仓库里（不在中转仓库），所以站点必须知道它才能开关
-const getDeployRepo = () => {
-    const repo = process.env.DEPLOY_REPO || '';
-    if (!repo || !repo.includes('/')) return null;
-    return repo.split('/');
-};
+import {checkWorkflowFile, writeWorkflowFile, deleteWorkflowFile, getDeployRepo, isUpstreamDeployRepo, AUTO_UPDATE_FILE} from '@/utils/github';
 
 // 内置兜底模板：上游仓库还没有这个文件（新版本未发布）或拉取失败时使用。
 // 内容与 .github/workflows/auto-update.yml 保持一致，改动任何一份都要同步另一份
@@ -30,7 +19,12 @@ permissions:
 
 on:
   schedule:
-    - cron: '0 */6 * * *'
+    # 故意避开整点（%17 分）：GitHub 的 schedule 是 best-effort，整点 0 分是它最拥堵的
+    # 时刻，实测会迟到几小时、甚至整次丢掉触发（pocker4u 三个槽位里丢过两个）。
+    # 挪到 17 分能降低丢触发的概率；但归根结底不可靠，所以站点上有"立即更新"按钮，
+    # 用户看到新版本提示时可以自己点一下（走 workflow_dispatch，立即入队）。
+    # 改这一行还会让 GitHub 重新注册调度（社区里常用的"强制刷新 schedule"手法）
+    - cron: '17 */6 * * *'
   workflow_dispatch:
 
 jobs:
@@ -97,8 +91,8 @@ const handler = async (req, res) => {
         });
     }
     const repoName = deployRepo[1];
-    const isUpstreamRepo = deployRepo[0].toLowerCase() === UPSTREAM_REPO.split('/')[0]
-        && repoName.toLowerCase() === UPSTREAM_REPO.split('/')[1];
+    // 公开上游本身不允许被开关改动（"部署仓库=上游"只在作者拿自己账号测试时出现）
+    const isUpstreamRepo = isUpstreamDeployRepo(deployRepo);
 
     try {
         if (req.method === 'GET') {
