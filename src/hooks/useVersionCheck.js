@@ -14,6 +14,28 @@ const fetchAutoUpdate = async () => {
     }
 };
 
+// 站点自愈：部署仓库里的工作流文件落后于上游时，用站点手里的 PAT 把它对齐。
+//
+// 为什么必须由站点做：GitHub 不允许 GITHUB_TOKEN 创建/更新 .github/workflows 下的文件
+// （workflows 是 GitHub App 权限，工作流里根本声明不了），所以部署副本自己的定时同步
+// 永远改不动那份文件；一旦它和上游不一致，副本的同步就会被 GitHub 拒绝并永久卡住，
+// 而用户完全无感。持有 workflow 权限又不需要用户出手的角色只有站点自己。
+//
+// 只在"确实检测到新版本"时才调用（那是唯一会出现不一致的时刻），正常浏览不会写仓库
+const repairAutoUpdateWorkflow = async () => {
+    try {
+        const response = await apiRequest('/api/github/auto-update', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({action: 'repair'})
+        });
+        const data = await response.json();
+        return Boolean(data && data.success);
+    } catch {
+        return false;
+    }
+};
+
 // 版本检查：拿部署代码里的版本号去比上游最新 tag（只比"已发布版本"）。
 // 除了"要不要提示"，还要把版本号和自动更新状态交给提示组件，它才知道该渲染哪个按钮
 export function useVersionCheck() {
@@ -69,6 +91,13 @@ export function useVersionCheck() {
                 const autoUpdate = needsUpdate
                     ? await fetchAutoUpdate()
                     : {configured: false, enabled: false, repo: null};
+
+                // 落后于上游时顺手自愈（幂等，文件本来就一致就什么都不写）
+                if (needsUpdate && autoUpdate.enabled && autoUpdate.stale) {
+                    if (await repairAutoUpdateWorkflow()) {
+                        autoUpdate.stale = false;
+                    }
+                }
 
                 setState({
                     needsUpdate,

@@ -718,6 +718,56 @@ export const getAutoUpdateState = async (repoName) => {
     };
 };
 
+// 读上游仓库里的自动更新工作流模板。部署副本里那份必须与它逐字节一致，
+// 这是它的定时同步能被 GitHub 放行的前提（原因见 alignAutoUpdateWorkflow）
+export const getUpstreamAutoUpdateTemplate = async () => {
+    const result = await ghJson(`/repos/${UPSTREAM_REPO}/contents/${AUTO_UPDATE_FILE}?ref=${AUTO_UPDATE_BRANCH}`);
+    if (!result.ok || !result.data || !result.data.content) return null;
+    return Buffer.from(result.data.content, 'base64').toString('utf-8');
+};
+
+// 部署仓库里的工作流文件与上游是否一致。
+//
+// 为什么必须一致：GitHub 不允许 GITHUB_TOKEN 创建或更新 .github/workflows 下的文件——
+// workflows 是 GitHub App 权限，permissions: 里根本声明不了它，Actions 的安装令牌拿不到，
+// 报错原文是 "refusing to allow a GitHub App to create or update workflow
+// `.github/workflows/auto-update.yml` without `workflows` permission"。
+// 后果：只要部署副本里现有的工作流文件与上游不同，它自己的定时同步就会在最后那次
+// force push 上被拒，而且会永远卡在旧版本——它根本改不动自己的工作流文件。
+// 持有 workflow 权限、又不需要用户出手的角色只有一个：站点自己（跑在部署环境里，
+// 手上有自动化用的 PAT）。所以对齐这份文件是站点的责任（见 alignAutoUpdateWorkflow）。
+const compareAutoUpdateWorkflow = async (repoName) => {
+    const [local, upstream] = await Promise.all([
+        checkWorkflowFile(AUTO_UPDATE_FILE, repoName),
+        getUpstreamAutoUpdateTemplate()
+    ]);
+    if (!upstream) return {state: 'upstream_unavailable'};
+    if (!local.exists) return {state: 'not_enabled'};
+    // 行尾统一后再比：CRLF/LF 差异不该被当成"不一致"（写入时同理，见 writeWorkflowFile）
+    const normalize = (text) => (text || '').replace(/\r\n/g, '\n').trim();
+    return {state: normalize(local.content) === normalize(upstream) ? 'up_to_date' : 'stale', upstream};
+};
+
+// 只读状态：stale = 部署仓库的工作流文件落后于上游，此时它的定时同步必然失败。
+// 前端拿到 stale 就调一次 POST action=repair 让站点自愈
+export const getAutoUpdateWorkflowState = async (repoName) => (await compareAutoUpdateWorkflow(repoName)).state;
+
+// 站点自愈：把部署仓库的工作流文件对齐到上游。
+// 不做这件事的后果很隐蔽：上游只要改过这个文件，所有部署副本的自动同步都会永久失败，
+// 而用户侧没有任何提示——不报错、不告警，只是版本再也不更新了
+export const alignAutoUpdateWorkflow = async (repoName) => {
+    const {state, upstream} = await compareAutoUpdateWorkflow(repoName);
+    if (state !== 'stale') return {aligned: false, state};
+
+    await writeWorkflowFile({
+        content: upstream,
+        message: 'chore(update): 对齐上游自动更新工作流（站点自愈）',
+        repo: repoName,
+        workflowFile: AUTO_UPDATE_FILE
+    });
+    return {aligned: true, state: 'aligned'};
+};
+
 // 站点上的"立即更新"：触发部署仓库里的自动更新工作流。
 // 为什么需要它：GitHub 的 schedule 是 best-effort，高峰期会延迟甚至整次丢掉触发
 // （实测有部署仓库十几个小时一次都没跑），而 workflow_dispatch 走 API 立即入队。
@@ -727,6 +777,18 @@ export const triggerAutoUpdate = async (repoName) => {
     if (!before.exists) {
         return {ok: false, code: 'not_enabled', message: '部署仓库里没有自动更新工作流，请先在《GitHub 配置》页开启自动更新'};
     }
+
+    // 触发前先对齐工作流文件：这条 dispatch 出来的运行最后要 force push，
+    // 只要本次同步包含工作流文件的改动就会被 GitHub 拒掉（见上面的注释），
+    // 所以先让部署仓库里那份与上游一致。对齐失败不拦着触发——真出问题时
+    // 运行记录里会有明确的报错，比在这里猜更有用
+    let align = {aligned: false, state: 'skipped'};
+    try {
+        align = await alignAutoUpdateWorkflow(repoName);
+    } catch (error) {
+        align = {aligned: false, state: 'align_failed', message: error.message};
+    }
+
     if (before.run && RUN_ACTIVE_STATUSES.has(before.run.status)) {
         return {ok: false, code: 'in_progress', message: '上一次同步还在进行中，等它跑完再试', run: before.run};
     }
@@ -757,8 +819,10 @@ export const triggerAutoUpdate = async (repoName) => {
     return {
         ok: true,
         code: 'triggered',
-        message: '已触发同步',
+        message: align.aligned ? '已对齐部署仓库的工作流文件，并触发同步' : '已触发同步',
         run: isNewRun ? after.run : null,
-        previousRunId
+        previousRunId,
+        aligned: align.aligned,
+        alignState: align.state
     };
 }

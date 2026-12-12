@@ -1,8 +1,33 @@
 import {withAuth} from '@/utils/withAuth';
-import {checkWorkflowFile, writeWorkflowFile, deleteWorkflowFile, getDeployRepo, isUpstreamDeployRepo, AUTO_UPDATE_FILE} from '@/utils/github';
+import {
+    checkWorkflowFile,
+    writeWorkflowFile,
+    deleteWorkflowFile,
+    getDeployRepo,
+    isUpstreamDeployRepo,
+    getUpstreamAutoUpdateTemplate,
+    getAutoUpdateWorkflowState,
+    alignAutoUpdateWorkflow,
+    AUTO_UPDATE_FILE
+} from '@/utils/github';
 
+// ⚠️ 这份工作流文件的内容默认不能改（除非你已经想清楚下面这件事）：
+//
+// GitHub 不允许 GITHUB_TOKEN 创建或更新 .github/workflows 下的文件——workflows 是
+// GitHub App 权限，permissions: 里声明不了，Actions 的安装令牌永远拿不到。于是：
+//   1. 部署副本的定时同步最后要 force push，只要这次推送包含工作流文件的改动，
+//      就会被 GitHub 拒掉（refusing to allow a GitHub App to create or update workflow ...）；
+//   2. 副本自己改不动这个文件，所以它会永久卡在旧版本上——而用户侧毫无感知。
+// 一旦这么发生，唯一的自动修复途径是站点自愈（站点持有带 workflow 权限的 PAT，
+// 见 alignAutoUpdateWorkflow 与 POST action=repair）。
+//
+// 换句话说：这个文件的内容是"冻结"的——改了它，所有副本的自动同步都会卡住，
+// 直到各自的站点被打开一次把文件对齐回来。scripts/release.mjs 也加了守卫，
+// 改它必须显式加 --allow-workflow-change。
+//
 // 内置兜底模板：上游仓库还没有这个文件（新版本未发布）或拉取失败时使用。
-// 内容与 .github/workflows/auto-update.yml 保持一致，改动任何一份都要同步另一份
+// 必须与现网已部署的那份逐字节一致（就是 .github/workflows/auto-update.yml 的内容），
+// 改动任何一份都要同步另一份，并想清楚上面那段话。
 const BUNDLED_TEMPLATE = `name: Auto Update
 
 # 上游发新版本后，把本仓库镜像到上游 master 并触发部署。
@@ -19,12 +44,7 @@ permissions:
 
 on:
   schedule:
-    # 故意避开整点（%17 分）：GitHub 的 schedule 是 best-effort，整点 0 分是它最拥堵的
-    # 时刻，实测会迟到几小时、甚至整次丢掉触发（pocker4u 三个槽位里丢过两个）。
-    # 挪到 17 分能降低丢触发的概率；但归根结底不可靠，所以站点上有"立即更新"按钮，
-    # 用户看到新版本提示时可以自己点一下（走 workflow_dispatch，立即入队）。
-    # 改这一行还会让 GitHub 重新注册调度（社区里常用的"强制刷新 schedule"手法）
-    - cron: '17 */6 * * *'
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 jobs:
@@ -59,23 +79,7 @@ jobs:
 
 // 从上游仓库拉取最新工作流模板：单一事实来源，开关动作永远写入上游最新版。
 // 上游拉不到（未发版 404、限流、网络失败）时退回内置兜底模板，保证开关始终可用
-const fetchUpstreamTemplate = async () => {
-    try {
-        const response = await fetch(`https://api.github.com/repos/${UPSTREAM_REPO}/contents/${AUTO_UPDATE_FILE}`, {
-            headers: {
-                'Authorization': `Bearer ${process.env.GITHUB_TOKEN}`,
-                'Accept': 'application/vnd.github.v3+json'
-            }
-        });
-        if (response.ok) {
-            const data = await response.json();
-            return Buffer.from(data.content, 'base64').toString('utf-8');
-        }
-    } catch {
-        // 上游不可达，走下面的兜底
-    }
-    return BUNDLED_TEMPLATE;
-};
+const fetchUpstreamTemplate = async () => (await getUpstreamAutoUpdateTemplate()) || BUNDLED_TEMPLATE;
 
 const handler = async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'POST') {
@@ -97,14 +101,25 @@ const handler = async (req, res) => {
     try {
         if (req.method === 'GET') {
             const workflow = await checkWorkflowFile(AUTO_UPDATE_FILE, repoName);
+            // stale = 部署仓库里那份工作流文件落后于上游。落后就等于它的定时同步
+            // 必然被 GitHub 拒绝（副本自己写不了 .github/workflows/，只有站点能写），
+            // 前端看到 stale 会调一次 POST action=repair 让站点自愈
+            const workflowState = workflow.exists ? await getAutoUpdateWorkflowState(repoName) : null;
             return res.status(200).json({
                 success: true,
-                data: {configured: true, repo: deployRepo.join('/'), enabled: workflow.exists}
+                data: {
+                    configured: true,
+                    repo: deployRepo.join('/'),
+                    enabled: workflow.exists,
+                    stale: workflowState === 'stale',
+                    workflowState
+                }
             });
         }
 
-        // POST：切换开关
-        const {enabled} = req.body || {};
+        // POST：两个动作——切换开关（enabled）或站点自愈（action:'repair'）
+        const body = req.body || {};
+
         if (isUpstreamRepo) {
             return res.status(409).json({
                 success: false,
@@ -112,6 +127,24 @@ const handler = async (req, res) => {
             });
         }
 
+        if (body.action === 'repair') {
+            // 站点自愈：用站点手里的 PAT 把部署仓库的工作流文件对齐上游。
+            // 前端在"检测到新版本"时自动调用，不需要用户点任何东西、也不需要他懂这些；
+            // 幂等——文件本来就一致时什么都不写
+            const result = await alignAutoUpdateWorkflow(repoName);
+            return res.status(200).json({
+                success: true,
+                data: {
+                    configured: true,
+                    repo: deployRepo.join('/'),
+                    enabled: true,
+                    repaired: result.aligned,
+                    state: result.state
+                }
+            });
+        }
+
+        const {enabled} = body;
         if (enabled === true) {
             const template = await fetchUpstreamTemplate();
             await writeWorkflowFile({

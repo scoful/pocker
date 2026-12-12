@@ -158,6 +158,7 @@ deploy.mjs 幂等：仓库已存在就重新推送 master，项目已存在就�
 | verify 报登录失败 / 两项 401 | 本地与 Vercel 上的 ACCESS_KEY 不一致（改过环境变量必须重新部署）。**跑过 `deploy.mjs` 会自动对齐**：它用本地值覆盖 Vercel。若本地是空行请重跑 deploy.mjs——空占位行会被填入生成值（历史 bug：只判"行存在"导致生成的值既不落盘也不打印，Vercel 上留了个谁也不知道的值，站点等于锁死；已修） |
 | verify 报区域识别失败 | 华为云子用户权限不是 SWR FullAccess，或 AK/SK 写错；对照第一节第 1 条 |
 | 部署分支不对 / 更新不生效 | Vercel 的 Production Branch 不是 master，Settings → Git 改回 master |
+| 自动更新运行报 `refusing to allow a GitHub App to create or update workflow ... without workflows permission` | 部署仓库里的 `auto-update.yml` 与上游不一致。GitHub 不允许 `GITHUB_TOKEN` 改 `.github/workflows/` 下的文件（`workflows` 是 GitHub App 权限，工作流里声明不了），所以每次同步里只要带上这份文件的改动就会被拒。**正常情况站点会自愈**：打开站点（登录后）→ 检测到新版本时站点用 PAT 把这份文件对齐回上游 → 下一次定时同步或点「立即更新」即恢复。彻底手动修也行：站点的「GitHub 配置」页把自动更新关掉再打开，或重跑 `deploy.mjs` |
 | 转存镜像失败 | 先看网站《构建日志》里的工作流输出；多数是源镜像地址写错或目标仓库不存在（先在网站里创建镜像仓库） |
 
 ## 九、自动更新（opt-in）
@@ -169,8 +170,29 @@ deploy.mjs 会询问是否开启（`--auto-update on|off`，非交互下必须�
 - 工作流文件本身也随上游更新（自愈）；运行记录在部署仓库的 Actions 页，随时禁用
 - 在上游仓库自身上永不运行（自检）
 
-**定时不可靠，所以还有「立即更新」**：cron 写的是 `17 */6 * * *`（避开 GitHub 最拥堵的整点 0 分），但 GitHub 的 `schedule` 是 best-effort——实测会迟到几小时，也会整次丢掉触发（某次发版后 3 个槽位只跑了 1 个）。因此站点检测到新版本时会在右下角弹提示，**点「立即更新」即刻触发一次同步**（后端走 `workflow_dispatch`：`POST /api/github/trigger-update`，立即入队；前端每 8 秒轮询运行状态，完成后提示刷新页面）。没开自动更新的站点，提示里的按钮会变成「去开启」。
+**定时不可靠，所以还有「立即更新」**：GitHub 的 `schedule` 是 best-effort——实测会迟到几小时，也会整次丢掉触发（某次发版后 3 个槽位只跑了 1 个）。因此站点检测到新版本时会在右下角弹提示，**点「立即更新」即刻触发一次同步**（后端走 `workflow_dispatch`：`POST /api/github/trigger-update`，立即入队；前端每 8 秒轮询运行状态，完成后提示刷新页面）。没开自动更新的站点，提示里的按钮会变成「去开启」。
+（曾经把 cron 挪到 `17 */6 * * *` 避开整点拥堵，后来回退了——原因见下面"冻结文件"一节：这份工作流文件的内容不能改。）
 
 **部署后随时开关**：站点的"GitHub 配置"页有自动更新卡片，可直接开启/关闭，无需重跑脚本。它依赖部署仓库定位（`DEPLOY_REPO` 环境变量，deploy.mjs 自动写入）和上游工作流模板（每次开启都拉取上游最新版）。
 
 老用户注意：此前通过站内"GitHub 配置"页配置的旧版工作流仍可工作，但不再进化；重跑 deploy.mjs 选择开启即可切换到新版。
+
+### 九之二、冻结文件：`auto-update.yml` 的内容不能随便改
+
+**平台限制**：GitHub 不允许 `GITHUB_TOKEN` 创建或更新 `.github/workflows/` 下的文件。`workflows` 是 GitHub App 权限，工作流自己的 `permissions:` 里**声明不了**它，Actions 的安装令牌永远拿不到，报错原文：
+
+```
+! [remote rejected] HEAD -> master (refusing to allow a GitHub App to create or update workflow
+  `.github/workflows/auto-update.yml` without `workflows` permission)
+```
+
+**后果**：同步的收尾动作是 `git reset --hard upstream/master && git push --force`。只要这次推送**包含这份工作流文件的改动**，整个 push 会被原子拒绝（分支一点都不动）。而部署副本自己改不动这份文件，所以它会**永久卡在旧版本**上，且用户侧完全无感：没有报错、没有提示，只是版本再也不更新了。2026-12-11 就因为把 cron 从 `0 */6` 改成 `17 */6` 踩过一次，pocker4u 卡在 v1.0.0。
+
+**所以这份文件的内容是冻结的**，两份副本（`.github/workflows/auto-update.yml` 与 `src/pages/api/github/auto-update.js` 的 `BUNDLED_TEMPLATE`）必须一致、且与现网已部署内容一致。`scripts/release.mjs` 会拦住对它的改动（要放行得显式加 `--allow-workflow-change`）。
+
+**唯一能修它的角色是站点**：站点跑在部署环境里，手上有带 `workflow` 权限的 PAT（部署时同一枚 token 写进 Vercel 环境变量）。因此站点负责对齐：
+
+- 站内检测到"有新版本"时（`GET /api/github/auto-update` 返回 `stale: true`），前端自动调 `POST /api/github/auto-update {action:'repair'}`，站点用 PAT 把部署仓库那份对齐回上游 → 下一次定时同步（或点「立即更新」）恢复正常
+- 点「立即更新」时也会先对齐，再 `workflow_dispatch`
+
+这条自愈路径的存在理由就是"不要让用户/开发者去排查"：上游即使改了这个文件，用户打开站点一次就会自动修好，不需要重跑脚本、更不需要本地仓库（很多人部署完就把 clone 删了）。剩下的唯一空窗期 = 从发版到该副本被访问一次之间，这段时间它的自动同步是失败的。

@@ -14,12 +14,7 @@ permissions:
 
 on:
   schedule:
-    # 故意避开整点（%17 分）：GitHub 的 schedule 是 best-effort，整点 0 分是它最拥堵的
-    # 时刻，实测会迟到几小时、甚至整次丢掉触发（pocker4u 三个槽位里丢过两个）。
-    # 挪到 17 分能降低丢触发的概率；但归根结底不可靠，所以站点上有"立即更新"按钮，
-    # 用户看到新版本提示时可以自己点一下（走 workflow_dispatch，立即入队）。
-    # 改这一行还会让 GitHub 重新注册调度（社区里常用的"强制刷新 schedule"手法）
-    - cron: '17 */6 * * *'
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 jobs:

@@ -10,6 +10,12 @@ const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, '..');
 const versionConfigRelativePath = 'src/config/version.js';
 const packageJsonRelativePath = 'package.json';
+// 这是"冻结文件"：GitHub 不允许 GITHUB_TOKEN 创建/更新 .github/workflows 下的文件
+// （workflows 是 GitHub App 权限，permissions: 里声明不了），所以部署副本既改不动它，
+// 也无法在它被上游改过之后继续同步——那次 force push 会被 GitHub 拒绝，副本永久卡在
+// 旧版本（用户侧毫无感知）。唯一能修的角色是站点自己（持 PAT，见 alignAutoUpdateWorkflow）。
+// 所以默认拦住对它的改动，要放行得显式确认
+const autoUpdateWorkflowRelativePath = '.github/workflows/auto-update.yml';
 const versionConfigPath = path.join(repoRoot, versionConfigRelativePath);
 const packageJsonPath = path.join(repoRoot, packageJsonRelativePath);
 const releaseTrackedFiles = [versionConfigRelativePath, packageJsonRelativePath];
@@ -85,9 +91,11 @@ function updatePackageJsonVersion(content, nextPackageVersion) {
 function getArgState() {
   const args = process.argv.slice(2);
   const dryRun = args.includes('-DryRun') || args.includes('--dry-run');
-  const positionalArgs = args.filter((arg) => arg !== '-DryRun' && arg !== '--dry-run');
+  const allowWorkflowChange = args.includes('--allow-workflow-change');
+  const positionalArgs = args.filter((arg) => !['-DryRun', '--dry-run', '--allow-workflow-change'].includes(arg));
   return {
     dryRun,
+    allowWorkflowChange,
     version: positionalArgs[0] || ''
   };
 }
@@ -105,7 +113,7 @@ async function main() {
   const {versionConfigContent, packageJsonContent, currentAppVersion, currentPackageVersion} = parseCurrentVersions();
   console.log(`[release] 当前版本：${currentAppVersion} / ${currentPackageVersion}`);
 
-  let {dryRun, version} = getArgState();
+  let {dryRun, allowWorkflowChange, version} = getArgState();
 
   if (!dryRun) {
     const dryRunAnswer = await ask('是否先执行 dry-run 预检查？(Y/n): ');
@@ -180,6 +188,30 @@ async function main() {
       fail(`本地没有领先 origin/${currentBranch} 的提交，没有可发布的内容`);
     }
     logStep(`本地领先 ${aheadCount} 个提交，将随本次发布一起推送`);
+  }
+
+  logStep('检查冻结文件（自动更新工作流）是否被改动');
+  if (!allowWorkflowChange) {
+    const previousTag = (() => {
+      try {
+        return runGit(['describe', '--tags', '--abbrev=0', 'HEAD']);
+      } catch {
+        return '';
+      }
+    })();
+    if (previousTag) {
+      const changedWorkflow = runGit(['diff', '--name-only', `${previousTag}..HEAD`, '--', autoUpdateWorkflowRelativePath]);
+      if (changedWorkflow) {
+        fail(`检测到 ${autoUpdateWorkflowRelativePath} 被改动（相对上一个 tag ${previousTag}）。\n`
+          + '这个文件是冻结的，原因见文件顶部注释与 docs/DEPLOY.md 第九节：GitHub 不允许 GITHUB_TOKEN\n'
+          + '创建/更新 .github/workflows 下的文件（workflows 是 GitHub App 权限），所以它一旦与部署副本里\n'
+          + '现有的不同，副本的定时同步就会被 GitHub 拒绝，副本会永久卡在旧版本且用户毫无感知。\n'
+          + '现在唯一的自动修复途径是站点自愈：用户打开站点、检测到新版本时，站点用 PAT 把这份文件对齐回上游。\n'
+          + '空窗期 = 从发版到每个副本被访问一次之间，这段时间它的自动同步是失败的。\n'
+          + '确认要改并且接受这段空窗期，就重跑并显式加上 --allow-workflow-change');
+      }
+      logStep(`${autoUpdateWorkflowRelativePath} 与 ${previousTag} 一致（冻结文件未被改动）`);
+    }
   }
 
   logStep('检查 tag 是否已存在');

@@ -72,7 +72,14 @@ const handler = async (req, res) => {
         }
         return res.status(200).json({
             success: true,
-            data: {repo: deployRepo.join('/'), run: result.run, previousRunId: result.previousRunId}
+            data: {
+                repo: deployRepo.join('/'),
+                run: result.run,
+                previousRunId: result.previousRunId,
+                // 触发前是否顺带对齐了部署仓库的工作流文件（站点自愈，正常情况是 false）
+                aligned: Boolean(result.aligned),
+                alignState: result.alignState || null
+            }
         });
     } catch (error) {
         return res.status(500).json({success: false, code: 'error', message: error.message});
