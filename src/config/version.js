@@ -1,5 +1,5 @@
 export const APP_CONFIG = {
-    version: 'v1.0.1',
+    version: 'v1.0.2',
     name: 'Pocker',
     description: '让每个人都有自己的 Docker 私服',
     author: 'scoful',
